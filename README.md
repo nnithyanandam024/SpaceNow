@@ -1,207 +1,240 @@
-# ParkNow - Smart Parking Management System
+# ParkNow (SpaceNow) - Smart Parking and Multi-Asset Space Reservation System
 
-**ParkNow** is a modern, full-stack cross-platform mobile solution for real-time smart parking spot discovery, booking, slot allocation, ticket verification, and administrative management. Powered by **React Native**, **Supabase PostgreSQL**, **Supabase Realtime**, **OpenStreetMap (Leaflet)**, and **QR Code** integration.
+**ParkNow** is a full-stack mobile and backend platform for real-time discovery, reservation, access verification, and facility management across **Parking Bays**, **EV Charging Stations**, and **Coworking / Study Desks**.
 
----
-
-## 📋 Table of Contents
-
-- [Key Features](#-key-features)
-- [Architecture & Tech Stack](#-architecture--tech-stack)
-- [System Roles & Workflows](#-system-roles--workflows)
-- [Database Schema](#-database-schema)
-- [Project Directory Structure](#-project-directory-structure)
-- [Real-Time Synchronisation](#-real-time-synchronisation)
-- [Installation & Setup](#-installation--setup)
-- [Environment Configuration](#-environment-configuration)
-- [License](#-license)
+The system pairs a cross-platform **React Native** client (User, Staff, and Admin workspaces) with a **Java 21 + Spring Boot 3.4** backend backed by **PostgreSQL + PostGIS**, **Redis**, and **Flyway**, alongside **OpenStreetMap (Leaflet)** and **OSRM** for mapping and turn-by-turn routing.
 
 ---
 
-## 🌟 Key Features
+## Table of Contents
 
-### 👤 1. Client / User Module
-* **Map & GPS Discovery:** Interactive OpenStreetMap (OSM/Leaflet) interface displaying nearby parking hubs with real-time distance calculation (Haversine algorithm).
-* **Live Slot Selection:** Dynamic slot grid matrix supporting floor selection, slot filtering (Standard, EV Charging, Handicapped), and real-time status indicators (Available, Occupied, Reserved).
-* **Seamless Booking & Payments:** Multi-tier reservation flow with start/end time selection, dynamic pricing calculation, and multi-option payment gateway (UPI, Credit/Debit Cards, Cash).
-* **Digital Pass & QR Code Generation:** Instant generation of vector QR code passes (`PN-BK-XXXXX`) containing booking metadata, start/end timestamps, and vehicle details.
-* **Turn-by-Turn GPS Navigation:** Embedded map navigation routing users from their current location directly to the selected parking spot.
-* **Booking History & Profile Management:** Complete user history tracking active, completed, and cancelled bookings.
-
-### 👮 2. Staff / Gate Attendant Module
-* **Live Operations Dashboard:** Real-time metrics showing total capacity, available vs occupied spots, today's revenue, and live activity stream.
-* **Camera QR Scanner:** Built-in camera scanner powered by `react-native-camera-kit` to scan user digital passes at entry/exit gates.
-* **Smart Ticket Verification Logic:** Automated time window verification (+/- 30 min buffer), status enforcement (`CONFIRMED` ➔ `CHECKED_IN` ➔ `COMPLETED`), and automated logging into `verification_logs`.
-* **Walk-in / Manual Spot Booking:** Create on-the-spot cash bookings for walk-in customers without prior online reservations.
-* **License Plate Lookup:** Fallback search by vehicle registration number or ticket code.
-
-### 🛡️ 3. Admin / Management Module
-* **High-Level Analytics Dashboard:** Comprehensive view of system-wide slot occupancy ratios, daily revenue, and active staff counts.
-* **Parking Slot Management:** Add, update, configure, or set maintenance status for individual parking slots across multiple floor levels and locations.
-* **Staff Workforce Management:** Register new staff accounts, assign shifts (Morning, Evening, Night), and track employment status.
-* **Live Role/Workspace Switcher:** Instant workspace toggle between Client, Staff, and Admin views for demonstration and testing.
+- [Key Capabilities](#key-capabilities)
+- [Architecture and Tech Stack](#architecture-and-tech-stack)
+- [Concurrency and Security Design](#concurrency-and-security-design)
+- [System Roles and Workflows](#system-roles-and-workflows)
+- [Database Schema](#database-schema)
+- [API Endpoints](#api-endpoints)
+- [Project Structure](#project-structure)
+- [Local Setup and Running](#local-setup-and-running)
+- [Testing](#testing)
+- [License](#license)
 
 ---
 
-## 🏗️ Architecture & Tech Stack
+## Key Capabilities
 
-| Domain | Technology / Library | Purpose |
+### 1. Client / User Workspace
+- **Geospatial Venue Discovery:** Interactive OpenStreetMap (Leaflet via `react-native-webview`) interface powered by PostGIS `ST_DWithin` radius queries and asset-type filtering (`ALL`, `PARKING`, `EV_CHARGER`, `DESK`).
+- **Time-Window Resource Selection:** Live availability matrix querying non-overlapping `tstzrange` bookings for the requested schedule, displaying resource metadata (floor level, covered status, EV charger kW rating, study zone).
+- **Hold-and-Confirm Checkout:** Acquires a 10-minute Redis temporary hold before payment confirmation, backed by idempotent checkout (`Idempotency-Key`) and server-side pricing.
+- **Cryptographic Digital Pass:** Generates QR passes (`SN-XXXXXX`) signed with HMAC-SHA256, with reservation cancellation, refund status updates, and native pass sharing.
+- **Turn-by-Turn Navigation:** Embedded Leaflet map consuming HTTPS OSRM driving polylines, live GPS tracking, distance, duration, and next-maneuver instructions.
+- **Booking History:** Filterable booking ledger (`Upcoming`, `Completed`, `Cancelled`) synced with `/api/bookings/me`.
+
+### 2. Staff / Gate Attendant Workspace
+- **Operations Dashboard:** Live venue occupancy summary and recent booking/gate activity feed.
+- **Camera QR Scanner:** Built-in barcode/QR scanner (`react-native-camera-kit`) verifying HMAC-SHA256 pass signatures and arrival windows (+/- 30-minute early buffer), transitioning `CONFIRMED -> CHECKED_IN -> COMPLETED` and routing invalid or tampered passes to `FailedVerification`.
+- **Walk-In Spot Booking:** On-site reservation creation (`/api/staff/manual-booking`) with immediate check-in and cash/digital payment recording.
+- **Active Bookings Management:** Searchable reservation list with direct check-in and check-out actions.
+
+### 3. Admin / Management Workspace
+- **System Analytics:** Real-time metrics for venues, total/available/occupied resources, booking volume, revenue, and audit logs.
+- **Venue and Resource Inventory:** Register venues with geospatial coordinates, create multi-asset resources (`PARKING`, `EV_CHARGER`, `DESK`), toggle operational status (`AVAILABLE`, `OCCUPIED`, `MAINTENANCE`), or remove resources.
+- **Staff Workforce Administration:** Register and list staff accounts (`STAFF` role).
+
+---
+
+## Architecture and Tech Stack
+
+| Layer | Technology | Purpose |
 | :--- | :--- | :--- |
-| **Frontend Framework** | React Native (v0.86.2) / React (v19.2.3) | Cross-platform mobile development |
-| **State & Navigation** | React Hooks & State Management | Lightweight, high-performance UI flow |
-| **Backend & Database** | Supabase PostgreSQL (`@supabase/supabase-js` v2.111) | Database persistence & auth management |
-| **Realtime Sync** | Supabase Realtime Channels (`postgres_changes`) | Instant multi-device state synchronization |
-| **Location & Maps** | `react-native-webview`, OpenStreetMap (Leaflet JS), `react-native-maps` | Interactive maps, route plotting, GPS tracking |
-| **QR Code & Camera** | `react-native-camera-kit`, `react-native-qrcode-svg` | Camera QR scanning and QR code pass generation |
-| **Local Storage** | `@react-native-async-storage/async-storage` | Session persistence and offline state caching |
-| **Icons & Design** | `react-native-vector-icons` (Feather), Custom Theme System | Consistent UI components & styling |
+| **Mobile Frontend** | React Native `0.86.2`, React `19.2.3`, TypeScript `5.8` | Cross-platform iOS and Android client |
+| **Backend API** | Java 21, Spring Boot `3.4.5`, Spring Security | Stateless REST API, RBAC, and business logic |
+| **Database & Spatial** | PostgreSQL 16 + PostGIS `3.4` + `btree_gist`, Flyway | Geospatial queries, JSONB metadata, `tstzrange` exclusions |
+| **Distributed Locking** | Redis 7 + Atomic Lua Scripts | 10-minute temporary resource holds |
+| **Authentication & QR** | BCrypt, JJWT `0.12.6` (JWT), HMAC-SHA256 | Token auth and tamper-proof gate passes |
+| **Maps & Routing** | Leaflet (`react-native-webview`), OpenStreetMap, OSRM, Photon | Free map rendering, geocoding, and driving routes |
+| **Camera & QR** | `react-native-camera-kit`, `react-native-qrcode-svg` | Gate QR scanning and vector pass rendering |
+| **API Docs** | SpringDoc OpenAPI (`swagger-ui`) | Interactive API specification |
 
 ---
 
-## 👥 System Roles & Workflows
+## Concurrency and Security Design
 
-```
-                           +------------------------+
-                           |     ParkNow System     |
-                           +-----------+------------+
+1. **Three-Layer Double-Booking Prevention:**
+   - **Redis Atomic Hold:** Lua scripts on `spacenow:holds:{resourceId}` expire stale entries and reject overlapping holds with `409 Conflict`.
+   - **JPA Optimistic Locking:** `ResourceEntity` carries `@Version` (`OPTIMISTIC_FORCE_INCREMENT`), failing concurrent checkout commits with `409 Conflict`.
+   - **Database Exclusion Constraint:** `bookings` enforces `EXCLUDE USING gist (resource_id WITH =, time_range WITH &&) WHERE (status IN ('HELD', 'CONFIRMED', 'CHECKED_IN'))`.
+2. **Idempotent Checkout:** `POST /api/bookings/confirm` accepts an `Idempotency-Key` header so duplicate client retries return the original booking without double-charging.
+3. **HMAC-SHA256 Pass Verification:** Gate passes are signed server-side over `bookingCode|resourceId|startEpoch|endEpoch` and verified in constant time (`MessageDigest.isEqual`) during gate scans.
+4. **Async Post-Commit Audit Pipeline:** `BookingEventListener` handles `BookingConfirmedEvent` via `@Async` + `@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)` off the request thread.
+
+---
+
+## System Roles and Workflows
+
+```text
+                        +-----------------------------+
+                        |  ParkNow / SpaceNow System  |
+                        +--------------+--------------+
                                        |
         +------------------------------+------------------------------+
         |                              |                              |
-  [User Role]                    [Staff Role]                   [Admin Role]
-  - Discover Parking             - Live Occupancy Feed          - Global System Analytics
-  - Reserve Slots                - Scan QR Code at Gate         - Slot Matrix Configuration
-  - Digital Pass & Payments      - Manual Walk-in Booking       - Staff Registration & Shift
-  - Route Navigation             - Cash Payment Collection      - Live Workspace Switcher
+  [USER Role]                    [STAFF Role]                   [ADMIN Role]
+  - Nearby PostGIS Search        - Live Occupancy Feed          - Revenue & Audit Metrics
+  - Multi-Asset Filtering        - HMAC QR Gate Scanner         - Venue Registration
+  - 10-Min Redis Slot Hold       - Entry / Exit Transitions     - Multi-Asset Resource CRUD
+  - Idempotent Payment           - Walk-In Manual Booking       - Staff Account Provisioning
+  - OSRM Route Navigation
 ```
 
 ---
 
-## 💾 Database Schema
+## Database Schema
 
-### Table Entities & Relationships
+Managed via Flyway migrations in `backend/src/main/resources/db/migration/`:
 
-1. **`roles`**: Stores defined user privileges (`ADMIN`, `STAFF`, `USER`).
-2. **`users`**: User profiles containing credentials, phone numbers, and foreign key to `roles`.
-3. **`staff_profiles`**: Work assignment, job title, shift schedule, and employment status linked to `users`.
-4. **`parking_locations`**: Geo-located parking facilities (Latitude, Longitude, Address, Capacity, Rate).
-5. **`parking_slots`**: Individual parking bays (Slot number, Floor level, Type, Status: `AVAILABLE`, `RESERVED`, `OCCUPIED`, `MAINTENANCE`).
-6. **`vehicles`**: Customer vehicle records linked to `users` (License plate number, vehicle type).
-7. **`bookings`**: Booking master records storing `booking_code`, `user_id`, `slot_id`, `start_time`, `end_time`, `status`, `total_amount`.
-8. **`payments`**: Financial transaction log storing payment method (`UPI`, `CARD`, `CASH`), status, amount, and staff collector ID.
-9. **`verification_logs`**: Gate scan event history detailing action (`ENTRY_SCAN`, `EXIT_SCAN`), staff ID, timestamps, and validation status.
+1. **`users`**: UUID primary key, full name, unique email, phone, BCrypt `password_hash`, `role` (`USER`, `STAFF`, `ADMIN`), and status.
+2. **`venues`**: Name, address, city, `GEOGRAPHY(Point, 4326)` with GIST spatial index, and `base_hourly_rate`.
+3. **`resources`**: Venue reference, code (`A-101`, `EV-01`, `DESK-01`), `resource_type` (`PARKING`, `EV_CHARGER`, `DESK`), `metadata JSONB`, `status`, and `@Version`.
+4. **`bookings`**: Unique `booking_code`, `idempotency_key`, `time_range TSTZRANGE`, `amount`, `status`, `qr_signature`, and GiST exclusion constraint.
+5. **`payments`**: Payment method, status, `transaction_id`, amount, and optional `collected_by_staff_id`.
+6. **`verification_logs`**: Gate scan and cancellation audit records (`ENTRY_SCAN`, `EXIT_SCAN`, `MANUAL_SPOT`, `BOOKING_CONFIRMED`, `SLOT_CANCELLED`).
 
 ---
 
-## 📂 Project Directory Structure
+## API Endpoints
 
-```
+Swagger UI is exposed at `http://localhost:8080/swagger-ui.html` when the API container is running.
+
+- **Authentication (`/api/auth`)**
+  - `POST /api/auth/register` - Register a `USER` account and return JWT
+  - `POST /api/auth/login` - Authenticate and return JWT + user profile
+- **Venues & Discovery (`/api/venues`)**
+  - `GET /api/venues/nearby?lat=&lng=&radiusKm=&type=` - PostGIS radius search with optional `PARKING | EV_CHARGER | DESK` filter
+  - `GET /api/venues/{venueId}` - Venue details and live capacity counts
+  - `GET /api/venues/{venueId}/resources?start=&end=&type=` - Time-window resource availability
+- **Bookings (`/api/bookings`, authenticated)**
+  - `POST /api/bookings/hold` - Acquire 10-minute Redis hold
+  - `POST /api/bookings/confirm` - Confirm booking with optional `Idempotency-Key`
+  - `GET /api/bookings/me` - List authenticated user's bookings
+  - `POST /api/bookings/{bookingId}/cancel` - Cancel reservation and mark payment refunded
+- **Staff Operations (`/api/staff`, `STAFF` or `ADMIN`)**
+  - `POST /api/staff/verify-qr` - Validate HMAC signature and transition entry/exit state
+  - `POST /api/staff/manual-booking` - Create walk-in booking and record payment
+  - `GET /api/staff/bookings` - List recent bookings
+  - `POST /api/staff/bookings/{bookingId}/check-in` | `/check-out` - Manual gate transitions
+- **Administration (`/api/admin`, `ADMIN`)**
+  - `GET /api/admin/dashboard` - Aggregate metrics (venues, resources, bookings, revenue)
+  - `GET /api/admin/logs` - Recent verification audit logs
+  - `POST /api/admin/venues` - Create venue
+  - `POST /api/admin/resources`, `PATCH /api/admin/resources/{id}/status`, `DELETE /api/admin/resources/{id}` - Resource CRUD
+  - `GET /api/admin/staff`, `POST /api/admin/staff` - Staff account management
+
+---
+
+## Project Structure
+
+```text
 ParkNow/
-├── App.tsx                        # Master Application Entry & Workspace Switcher
-├── index.js                       # React Native Entry Point
-├── package.json                   # Project Dependencies & Build Scripts
+├── App.tsx                                # Application root and workspace routing
+├── package.json                           # React Native dependencies and scripts
 ├── src/
-│   ├── Component/
-│   │   ├── Admin/                 # Admin Dashboard, Slot Management, Staff Management
-│   │   │   ├── DashBoard/
-│   │   │   ├── Profile/
-│   │   │   ├── SlotManagement/
-│   │   │   └── StaffManagement/
-│   │   ├── Staff/                 # Staff Dashboard, QR Scanner, Manual Booking, Verification
-│   │   │   ├── bookingSuccess/
-│   │   │   ├── bookingsList/
-│   │   │   ├── collectPayment/
-│   │   │   ├── dashboard/
-│   │   │   ├── manualBooking/
-│   │   │   ├── qr sacnner/
-│   │   │   └── slotAssignment/
-│   │   ├── User/                  # Client Discovery, Booking Flow, Pass, Navigation
-│   │   │   ├── BookingPass/
-│   │   │   ├── BookingSuccess/
-│   │   │   ├── Bookings/
-│   │   │   ├── ConfirmBooking/
-│   │   │   ├── Home/
-│   │   │   ├── Navigation/
-│   │   │   ├── ParkingDetail/
-│   │   │   ├── Payment/
-│   │   │   ├── Profile/
-│   │   │   ├── Search/
-│   │   │   └── SlotSelection/
-│   │   ├── Common/                # Role Workspace Switcher & Shared Elements
-│   │   ├── Login/                 # Authentication & Registration UI
-│   │   └── Opening_page/          # Splash & Welcome Screen
 │   ├── config/
-│   │   └── supabase.js            # Supabase Client Initialization & Persistence Setup
+│   │   └── api.js                         # Backend API base URL (Android 10.0.2.2 / iOS localhost)
 │   ├── services/
-│   │   ├── adminService.js        # Admin Data Handlers
-│   │   ├── authService.js         # Authentication Service
-│   │   ├── bookingService.js      # Booking & Reservation Logic
-│   │   ├── leafletMapService.js   # Leaflet Map Engine
-│   │   ├── locationService.js     # Native GPS & Distance Utilities
-│   │   ├── osmMapService.js       # OpenStreetMap Integration
-│   │   ├── parkingService.js      # Slot & Location Operations
-│   │   ├── realtimeService.js     # Supabase Realtime Channels
-│   │   └── staffService.js        # Gate Staff & Verification Engine
-│   └── theme.js                   # Color Palette & Typography Tokens
-└── Documentation & Screenshots/   # Formal Documentation & Diagrams
+│   │   ├── apiClient.js                   # Authenticated fetch wrapper and AsyncStorage session
+│   │   ├── authService.js                 # Login, registration, and logout
+│   │   ├── parkingService.js              # PostGIS venue and resource availability calls
+│   │   ├── bookingService.js              # Hold, idempotent confirm, history, and cancel
+│   │   ├── staffService.js                # HMAC QR verification, manual booking, check-in/out
+│   │   ├── adminService.js                # Dashboard metrics, audit logs, resource/staff CRUD
+│   │   ├── leafletMapService.js           # Leaflet HTML builder for map and navigation WebViews
+│   │   ├── locationService.js             # Device GPS permissions and Haversine helper
+│   │   ├── osmMapService.js               # Photon geocoding and HTTPS OSRM routing client
+│   │   └── realtimeService.js             # Polling refresh adapter
+│   └── Component/
+│       ├── Admin/                         # DashBoard, SlotManagement, StaffManagement, Profile
+│       ├── Staff/                         # dashboard, BookingsList, ManualBooking, QRScanner, etc.
+│       ├── User/                          # Home, Search, ParkingDetail, ConfirmBooking,
+│       │                                  # SlotSelection, Payment, BookingSuccess, BookingPass,
+│       │                                  # Navigation, BookingsScreen, ProfileScreen
+│       ├── Common/                        # WorkspaceSwitcher
+│       ├── Login/                         # Unified role login screen
+│       └── Opening_page/                  # Onboarding splash screen
+├── backend/
+│   ├── docker-compose.yml                 # PostGIS 16-3.4, Redis 7, and Spring Boot API
+│   ├── Dockerfile                         # Multi-stage Maven / Java 21 container build
+│   ├── pom.xml                            # Spring Boot 3.4.5 dependencies
+│   └── src/
+│       ├── main/java/com/spacenow/        # config, controller, domain, dto, exception, repository,
+│       │                                  # security, service
+│       ├── main/resources/
+│       │   ├── application.yml
+│       │   └── db/migration/              # V1__init_spacenow.sql, V2__seed_spacenow.sql
+│       └── test/java/com/spacenow/        # HmacQrServiceTest, BookingConcurrencyIntegrationTest
+└── Documentation & Screenshots/           # Project SRS, database diagrams, and UI screenshots
 ```
 
 ---
 
-## ⚡ Real-Time Synchronisation
-
-ParkNow implements low-latency WebSocket channel listeners via `realtimeService.js`:
-
-```javascript
-// Example: Live Slot Status Listener
-const slotsChannel = realtimeService.subscribeToSlots(locationId, (payload) => {
-  if (payload.new.status === 'OCCUPIED') {
-    // Automatically update available count & UI slot grid
-  }
-});
-```
-
-* **Instant Updates:** Slot status changes triggered by customer reservations or gate attendant check-ins reflect immediately across all connected client and staff applications.
-* **Verification Activity Feed:** Gate scan events broadcast live log entries directly into the Staff and Admin dashboards.
-
----
-
-## 🚀 Installation & Setup
+## Local Setup and Running
 
 ### Prerequisites
+- **Backend:** Docker Desktop (with Compose), or Java 21 + Maven
+- **Mobile:** Node.js >= `22.11.0`, JDK 17+, Android Studio (Android) or Xcode + CocoaPods (iOS)
 
-* Node.js >= 22.11.0
-* JDK 17+ & Android Studio (for Android build)
-* Xcode & CocoaPods (for iOS build - macOS only)
+### 1. Start the Backend Stack
+```bash
+cd backend
+docker compose up -d --build
+```
+Services started:
+- PostgreSQL + PostGIS on `localhost:5432` (`spacenow` / `spacenow`)
+- Redis on `localhost:6379`
+- SpaceNow Spring Boot API on `http://localhost:8080`
 
-### Step-by-Step Installation
+Seeded Demo Accounts (`DemoDataSeeder`):
+- **User:** `john@gmail.com` / `user123`
+- **Staff:** `marcus@parknow.com` / `staff123`
+- **Admin:** `admin@parknow.com` / `admin123`
 
-1. **Clone the Repository:**
-   ```bash
-   git clone https://github.com/your-username/ParkNow.git
-   cd ParkNow
-   ```
+### 2. Start the React Native Client
+```bash
+npm install
+# iOS only (macOS):
+cd ios && pod install && cd ..
 
-2. **Install Dependencies:**
-   ```bash
-   npm install
-   ```
-
-3. **iOS Pod Setup (macOS only):**
-   ```bash
-   cd ios && pod install && cd ..
-   ```
-
-4. **Start Metro Bundler:**
-   ```bash
-   npm start
-   ```
-
-5. **Run Application:**
-   * **Android:** `npm run android`
-   * **iOS:** `npm run ios`
+npm start
+```
+In a separate terminal:
+```bash
+npm run android
+# or on macOS:
+npm run ios
+```
 
 ---
 
-## 📄 License
+## Testing
 
-This project is developed by **Team DEVNEST**. All rights reserved.
+### Backend Integration and Unit Tests
+Ensure `postgres` and `redis` containers are running (`docker compose up -d postgres redis --wait` inside `backend/`), then run:
+```bash
+mvn test
+```
+Test coverage includes:
+- `BookingConcurrencyIntegrationTest`: PostGIS `ST_DWithin` radius and `EV_CHARGER`/`DESK` filtering, 4-thread concurrent `confirmBooking` race (1 winner, 3 conflicts), Redis overlapping hold rejection, `Idempotency-Key` replay, and Staff HMAC QR verification.
+- `HmacQrServiceTest`: HMAC-SHA256 signing and tamper rejection.
+
+### Frontend TypeScript and Lint Checks
+```bash
+npx tsc --noEmit
+npm run lint
+```
+
+---
+
+## License
+
+Developed by **Team DEVNEST**. All rights reserved.
