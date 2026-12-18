@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    container_name: spacenow-postgres
+    environment:
+      POSTGRES_DB: spacenow
+      POSTGRES_USER: spacenow
+      POSTGRES_PASSWORD: spacenow
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U spacenow -d spacenow"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: spacenow-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: spacenow-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/spacenow
+      SPRING_DATASOURCE_USERNAME: spacenow
+      SPRING_DATASOURCE_PASSWORD: spacenow
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPACENOW_JWT_SECRET: ${SPACENOW_JWT_SECRET:-spacenow-dev-jwt-secret-key-change-in-production-32chars!}
+      SPACENOW_QR_HMAC_SECRET: ${SPACENOW_QR_HMAC_SECRET:-spacenow-dev-qr-hmac-secret-change-in-prod}
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:

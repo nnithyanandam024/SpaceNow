@@ -94,62 +94,53 @@ const QRScanner = ({ onBack, onCheckIn, onCheckOut, availableSlots, occupiedSlot
     if (!codeToScan) return;
 
     let parsedCode = codeToScan.trim();
+    let parsedSignature = null;
     try {
       const json = JSON.parse(codeToScan);
       if (json && (json.passId || json.bookingCode)) {
         parsedCode = json.passId || json.bookingCode;
+        parsedSignature = json.signature || json.qrSignature || null;
       }
     } catch (e) {}
 
     try {
-      const dbRes = await staffService.verifyBookingQRCode(parsedCode);
+      const dbRes = await staffService.verifyBookingQRCode(parsedCode, parsedSignature);
       if (dbRes.success && dbRes.booking) {
         const b = dbRes.booking;
         setScannedTicket({
-          code: b.booking_code || parsedCode,
-          lpn: b.vehicles?.vehicle_number || 'TN-38-AB-1234',
-          name: b.users?.full_name || 'Customer',
-          slotClass: b.vehicles?.vehicle_type || 'Standard',
+          code: b.bookingCode || parsedCode,
+          lpn: b.vehicleNumber || 'TN-38-AB-1234',
+          name: 'Verified Guest',
+          slotClass: b.resourceType || 'PARKING',
           type: dbRes.action === 'ENTRY_SCAN' ? 'in' : 'out',
           status: b.status,
-          lot: b.parking_locations?.name || 'BIT College Campus Parking',
-          slotNum: b.parking_slots?.slot_number || 'A-101',
-          fee: b.total_amount || 60,
-          startTimeStr: b.startTimeStr,
-          endTimeStr: b.endTimeStr,
+          lot: b.venueName || 'BIT College Campus Hub',
+          slotNum: b.resourceCode || 'A-101',
+          fee: Number(b.amount || 60),
+          startTimeStr: b.startTime,
+          endTimeStr: b.endTime,
         });
         setActionSuccess(false);
         setModalVisible(true);
         return;
-      } else if (!dbRes.success && dbRes.error) {
-        // Show validation failure modal if date/time is invalid or expired
+      } else {
         setScannedTicket({
           code: parsedCode,
-          errorReason: dbRes.error,
-          startTimeStr: dbRes.booking?.startTimeStr || '',
-          endTimeStr: dbRes.booking?.endTimeStr || '',
+          errorReason: dbRes?.error || 'Booking not found or invalid QR signature.',
+          startTimeStr: dbRes?.booking?.startTime || '',
+          endTimeStr: dbRes?.booking?.endTime || '',
         });
         setScanFailedVisible(true);
         return;
       }
     } catch (err) {
-      console.log('Supabase QR check error:', err);
+      console.log('QR check error:', err);
+      setScannedTicket({
+        code: parsedCode,
+        errorReason: err?.message || 'Unable to verify booking. Please check connection and try again.',
+      });
+      setScanFailedVisible(true);
     }
-
-    // Default fallback ticket display for offline simulation
-    setScannedTicket({
-      code: parsedCode,
-      lpn: 'TN-38-AB-1234',
-      name: 'Verified Driver',
-      slotClass: 'Standard',
-      type: 'in',
-      status: 'CONFIRMED',
-      lot: 'BIT College Campus Parking',
-      slotNum: 'Slot A-101',
-      fee: 60,
-    });
-    setActionSuccess(false);
-    setModalVisible(true);
   };
 
 
@@ -364,6 +355,7 @@ const QRScanner = ({ onBack, onCheckIn, onCheckOut, availableSlots, occupiedSlot
       {/* Failed Verification Dialog (Full Screen Error Screen) */}
       <FailedVerification
         visible={scanFailedVisible}
+        errorReason={scannedTicket?.errorReason}
         onClose={() => setScanFailedVisible(false)}
         onScanAgain={() => setScanFailedVisible(false)}
         onManualBooking={() => {

@@ -66,117 +66,50 @@ const DashBoard = ({ setActiveTab }) => {
     { id: 'L-C', name: 'Lot C - Executive Zone', totalSlots: 40, occupiedSlots: 10, status: 'Active' },
   ];
 
-  // ── 1. Load Live Stats & Revenue from Table DB ────────────────────────────
+  // ── 1. Load Live Stats & Revenue from Spring Boot /api/admin/dashboard ────
   const loadDashboardStats = async () => {
     try {
-      const { supabase } = await import('../../../config/supabase');
-      
-      // Fetch locations count
-      const { data: locs } = await supabase.from('parking_locations').select('location_id');
-      const totalLots = locs ? locs.length : 1;
-
-      // Fetch slots summary
-      const { data: slots } = await supabase.from('parking_slots').select('slot_id, status');
-      let totalSlots = 0;
-      let availableSlots = 0;
-      let occupiedSlots = 0;
-      if (slots && slots.length > 0) {
-        totalSlots = slots.length;
-        availableSlots = slots.filter((s) => s.status === 'AVAILABLE').length;
-        occupiedSlots = slots.filter((s) => s.status === 'OCCUPIED' || s.status === 'RESERVED').length;
+      const res = await adminService.getDashboardSummary();
+      if (res.success && res.data) {
+        setDashStats({
+          totalLots: Number(res.data.totalVenues || 0),
+          totalSlots: Number(res.data.totalResources || 0),
+          availableSlots: Number(res.data.availableResources || 0),
+          occupiedSlots: Number(res.data.occupiedResources || 0),
+          todaysBookings: Number(res.data.totalBookings || 0),
+          todaysRevenue: Number(res.data.totalRevenue || 0),
+        });
       }
-
-      // Fetch bookings count
-      const { data: bks } = await supabase.from('bookings').select('booking_id');
-      const todaysBookings = bks ? bks.length : 0;
-
-      // Fetch payments revenue
-      const { data: pmts } = await supabase.from('payments').select('amount');
-      const todaysRevenue = pmts ? pmts.reduce((acc, p) => acc + Number(p.amount || 0), 0) : 0;
-
-      setDashStats({
-        totalLots,
-        totalSlots: totalSlots || 161,
-        availableSlots,
-        occupiedSlots,
-        todaysBookings,
-        todaysRevenue,
-      });
     } catch (e) {
       console.log('Admin Dashboard stats load error:', e);
     }
   };
 
-  // ── 2. Load Live Verification Logs from Table DB ─────────────────────────
+  // ── 2. Load Live Verification Logs from Spring Boot /api/admin/logs ──────
   const fetchActivityLogs = async () => {
     try {
-      const { supabase } = await import('../../../config/supabase');
-      
-      const { data: logs, error } = await supabase
-        .from('verification_logs')
-        .select(`
-          *,
-          bookings (
-            booking_code,
-            parking_slots (slot_number),
-            vehicles (vehicle_number),
-            users (full_name)
-          )
-        `)
-        .order('created_at', { ascending: false })
-        .limit(25);
-
-      if (!error && logs && logs.length > 0) {
-        const mapped = logs.map((l) => {
-          const dt = new Date(l.created_at || Date.now());
+      const res = await adminService.getAuditLogs();
+      if (res.success && Array.isArray(res.data)) {
+        const mapped = res.data.map((l) => {
+          const dt = new Date(l.createdAt || Date.now());
           const timeStr = dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
           const dateStr = dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
 
           return {
-            id:       String(l.log_id),
-            lpn:      l.bookings?.vehicles?.vehicle_number || 'KA-01-AB-1234',
-            customer: l.bookings?.users?.full_name || 'Walk-in Customer',
-            code:     l.bookings?.booking_code || 'PN-BK-0000',
-            slotNum:  l.bookings?.parking_slots?.slot_number || 'A-101',
-            type:     l.action === 'ENTRY_SCAN' ? 'in' : 'out',
-            action:   l.action,
+            id:       String(l.id),
+            lpn:      l.action || 'AUDIT',
+            customer: l.remarks || 'System Event',
+            code:     l.bookingId ? String(l.bookingId).slice(0, 8) : 'SYSTEM',
+            slotNum:  'SpaceNow',
+            type:     l.action === 'EXIT_SCAN' ? 'out' : 'in',
+            action:   l.action || 'ENTRY_SCAN',
             status:   l.status || 'SUCCESS',
-            details:  `Slot ${l.bookings?.parking_slots?.slot_number || 'A-101'} • ${timeStr}`,
+            details:  `${l.action} • ${timeStr}`,
             fullTime: `${dateStr} • ${timeStr}`,
             remarks:  l.remarks || 'Verification attempt logged',
           };
         });
         setActivityLogs(mapped);
-      } else {
-        // Fallback to recent bookings if verification_logs is empty
-        const { data: recentBookings } = await supabase
-          .from('bookings')
-          .select('*, parking_slots(slot_number), vehicles(vehicle_number), users(full_name)')
-          .order('created_at', { ascending: false })
-          .limit(10);
-
-        if (recentBookings && recentBookings.length > 0) {
-          const mapped = recentBookings.map((b) => {
-            const dt = new Date(b.created_at || Date.now());
-            const timeStr = dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-            const dateStr = dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
-
-            return {
-              id:       String(b.booking_id),
-              lpn:      b.vehicles?.vehicle_number || 'TN-38-AB-1234',
-              customer: b.users?.full_name || 'Customer',
-              code:     b.booking_code,
-              slotNum:  b.parking_slots?.slot_number || 'A-101',
-              type:     'in',
-              action:   'ENTRY_SCAN',
-              status:   b.status === 'CONFIRMED' ? 'SUCCESS' : b.status,
-              details:  `Slot ${b.parking_slots?.slot_number || 'A-101'} • ${timeStr}`,
-              fullTime: `${dateStr} • ${timeStr}`,
-              remarks:  `Booking ${b.booking_code} created`,
-            };
-          });
-          setActivityLogs(mapped);
-        }
       }
     } catch (e) {
       console.log('Admin fetchActivityLogs error:', e.message);

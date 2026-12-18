@@ -41,11 +41,13 @@ import AdminBottomTabBar from './src/Component/Admin/AdminBottomTabBar';
 import WorkspaceSwitcher from './src/Component/Common/WorkspaceSwitcher';
 import { realtimeService } from './src/services/realtimeService';
 import { locationService } from './src/services/locationService';
+import { authService } from './src/services/authService';
 
 const App = () => {
   const [currentScreen, setCurrentScreen] = useState('Opening');
   const [userRole, setUserRole] = useState<'client' | 'staff' | 'admin'>('admin');
   const [activeWorkspace, setActiveWorkspace] = useState<'User' | 'Staff' | 'Admin'>('Admin');
+  const [currentUser, setCurrentUser] = useState<any>(null);
 
   // Admin Navigation State
   const [adminTab, setAdminTab] = useState('Dashboard');
@@ -232,10 +234,10 @@ const App = () => {
   };
 
   const getSpotCoordinates = (name: string) => {
-    if (name.includes('Grand Central')) return { lat: 40.7527, lng: -73.9772 };
-    if (name.includes('Skyline')) return { lat: 40.7644, lng: -73.9735 };
-    if (name.includes('Waterfront')) return { lat: 40.7725, lng: -73.9835 };
-    return { lat: 40.7549, lng: -73.9840 };
+    if (name.includes('BIT')) return { lat: 11.4967, lng: 77.2764 };
+    if (name.includes('Bus Stand')) return { lat: 11.5034, lng: 77.2444 };
+    if (name.includes('Bannari')) return { lat: 11.5471, lng: 77.2882 };
+    return { lat: 11.4967, lng: 77.2764 };
   };
 
   const handleUserTabChange = (tabId: string) => {
@@ -244,7 +246,10 @@ const App = () => {
     else if (tabId === 'Profile') setCurrentScreen('Profile');
   };
 
-  const handleLoginSuccess = (email?: string, role?: string) => {
+  const handleLoginSuccess = (email?: string, role?: string, userObj?: any) => {
+    if (userObj) {
+      setCurrentUser(userObj);
+    }
     if ((email && email.toLowerCase().includes('admin')) || role === 'admin') {
       setUserRole('admin');
       setActiveWorkspace('Admin');
@@ -281,6 +286,8 @@ const App = () => {
                 {adminTab === 'Profile' && (
                   <AdminProfile
                     onLogout={() => {
+                      authService.signOut();
+                      setCurrentUser(null);
                       setActiveWorkspace('User');
                       setCurrentScreen('Opening');
                     }}
@@ -364,6 +371,8 @@ const App = () => {
                     <ProfileScreen
                       // @ts-ignore
                       onLogout={() => {
+                        authService.signOut();
+                        setCurrentUser(null);
                         setActiveWorkspace('User');
                         setCurrentScreen('Opening');
                       }}
@@ -403,14 +412,7 @@ const App = () => {
                       });
                       setSelectedSlotId(slotId);
                       if (bookingObj) {
-                        setPendingBooking({
-                          booking_id: bookingObj.id,
-                          booking_code: bookingObj.code,
-                          start_time: bookingObj.rawStartTime || bookingObj.start_time,
-                          slot_number: bookingObj.slotNum,
-                          vehicle_number: bookingObj.vehicle,
-                          status: bookingObj.status,
-                        });
+                        setPendingBooking(bookingObj);
                       }
                       setPreviousScreenOfPass('Bookings');
                       setCurrentScreen('BookingPass');
@@ -421,6 +423,8 @@ const App = () => {
                   <ProfileScreen
                     // @ts-ignore
                     onLogout={() => {
+                      authService.signOut();
+                      setCurrentUser(null);
                       setSelectedParking(null);
                       setSelectedSlotId(null);
                       setCurrentScreen('Opening');
@@ -487,6 +491,7 @@ const App = () => {
                   <BookingSuccess
                     parking={selectedParking}
                     slotId={slotDisplayId}
+                    bookingCode={pendingBooking?.bookingCode || pendingBooking?.booking_code}
                     onDone={() => {
                       setSelectedParking(null);
                       setSelectedSlotId(null);
@@ -544,7 +549,7 @@ const App = () => {
             <Login
               onBack={() => setCurrentScreen('Opening')}
               // @ts-ignore
-              onLoginSuccess={(email?: string, role?: string) => handleLoginSuccess(email, role)}
+              onLoginSuccess={(email?: string, role?: string, userObj?: any) => handleLoginSuccess(email, role, userObj)}
             />
           )}
         </>

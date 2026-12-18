@@ -12,10 +12,11 @@ import Feather from 'react-native-vector-icons/Feather';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import { styles } from './SlotSelectionStyles';
 import { parkingService } from '../../../services/parkingService';
+import { bookingService } from '../../../services/bookingService';
 import { realtimeService } from '../../../services/realtimeService';
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
-/** Extract the letter-prefix zone from a slot number e.g. 'A-101' → 'A' */
+/** Extract the letter-prefix zone from a slot number e.g. 'A-101' → 'A', 'EV-01' → 'EV' */
 const getZone = (slotNumber = '') => {
   const match = slotNumber.match(/^([A-Za-z]+)/);
   return match ? match[1].toUpperCase() : 'Z';
@@ -33,112 +34,83 @@ const groupByZone = (slots) => {
 
 // ── Component ──────────────────────────────────────────────────────────────────
 const SlotSelection = ({ parking, bookingDetails, onBack, onContinue }) => {
-  const facilityName = parking?.name || 'Central Plaza Parking';
-  const locationId   = Number(String(parking?.id || '1').replace(/\D/g, '')) || 1;
+  const facilityName = parking?.name || 'BIT College Campus Hub';
+  const venueId = parking?.id || parking?.location_id || bookingDetails?.locationId || '11111111-1111-1111-1111-111111111101';
 
   const [slots, setSlots]                   = useState([]);
   const [selectedSlotId, setSelectedSlotId] = useState(null);
   const [loading, setLoading]               = useState(true);
-  const [filterStatus, setFilterStatus]     = useState('all'); // 'all' | 'available' | 'ev'
+  const [isHolding, setIsHolding]           = useState(false);
+  const [filterStatus, setFilterStatus]     = useState('all'); // 'all' | 'available' | 'PARKING' | 'EV_CHARGER' | 'DESK'
 
-  // ── Load live slots & check DB for overlapping bookings for selected timeframe ──────────
+  // ── Load live multi-asset resources for selected timeframe from Spring Boot ──
   const loadLiveSlots = useCallback(async () => {
     try {
-      const { supabase } = await import('../../../config/supabase');
-
-      // 1. Fetch slots for this location
-      const { data: slotsData, error: errSlots } = await supabase
-        .from('parking_slots')
-        .select('*')
-        .eq('location_id', locationId)
-        .eq('is_active', true)
-        .order('slot_id', { ascending: true });
-
-      if (errSlots) throw errSlots;
-
-      // 2. Fetch overlapping bookings for selected timeframe
       const userStartIso = bookingDetails?.startTime || new Date().toISOString();
       const userEndIso   = bookingDetails?.endTime || new Date(Date.now() + 2 * 3600000).toISOString();
 
-      const { data: overlappingBookings } = await supabase
-        .from('bookings')
-        .select('slot_id, status')
-        .eq('location_id', locationId)
-        .in('status', ['CONFIRMED', 'CHECKED_IN'])
-        .lt('start_time', userEndIso)
-        .gt('end_time', userStartIso);
+      const res = await parkingService.getResourcesForWindow(venueId, {
+        startTime: userStartIso,
+        endTime: userEndIso,
+      });
 
-      const bookedSlotIds = new Set(
-        (overlappingBookings || []).map((b) => Number(b.slot_id))
-      );
-
-      if (slotsData && slotsData.length > 0) {
-        const mapped = slotsData.map((s) => {
-          const isBookedInTimeframe = bookedSlotIds.has(Number(s.slot_id));
-          const isMaint = s.status && s.status.toUpperCase() === 'MAINTENANCE';
-
+      if (res.success && Array.isArray(res.data)) {
+        const mapped = res.data.map((r) => {
           let finalStatus = 'available';
-          if (isMaint) {
+          if (r.status === 'MAINTENANCE') {
             finalStatus = 'maintenance';
-          } else if (isBookedInTimeframe) {
-            finalStatus = 'occupied'; // Blocked only for user's selected date & timeframe
+          } else if (!r.availableForWindow || r.status === 'OCCUPIED' || r.status === 'HELD') {
+            finalStatus = 'occupied';
           }
 
+          const typeLabel =
+            r.resourceType === 'EV_CHARGER'
+              ? `EV Charger${r.metadata?.charger_kw ? ` (${r.metadata.charger_kw} kW)` : ''}`
+              : r.resourceType === 'DESK'
+              ? `Study Desk${r.metadata?.zone ? ` • ${r.metadata.zone}` : ''}`
+              : 'Parking Bay';
+
           return {
-            id:     s.slot_number,
-            rawId:  s.slot_id,
-            type:   s.slot_type === 'EV' ? 'EV Charging' : s.slot_type === 'DISABLED' || s.slot_type === 'ACCESSIBLE' ? 'Accessible' : 'Standard',
-            status: finalStatus, // 'available' | 'occupied' | 'maintenance'
-            zone:   facilityName,
-            floor:  s.floor_level || 'Ground Floor',
+            id:           r.code,
+            rawId:        r.id,
+            resourceType: r.resourceType,
+            metadata:     r.metadata || {},
+            type:         typeLabel,
+            status:       finalStatus,
+            zone:         facilityName,
+            floor:        r.metadata?.floor || 'Ground',
           };
         });
         setSlots(mapped);
-      } else {
-        // Fallback slots
-        const fallbackSlots = Array.from({ length: 12 }, (_, i) => ({
-          id: `A-${101 + i}`,
-          rawId: 1000 + i,
-          type: i % 5 === 0 ? 'EV Charging' : 'Standard',
-          status: i % 4 === 0 ? 'occupied' : 'available',
-          zone: facilityName,
-          floor: 'Ground Floor',
-        }));
-        setSlots(fallbackSlots);
       }
     } catch (e) {
       console.log('SlotSelection load error:', e.message);
     } finally {
       setLoading(false);
     }
-  }, [locationId, facilityName, bookingDetails]);
+  }, [venueId, facilityName, bookingDetails]);
 
   useEffect(() => {
     loadLiveSlots();
 
-    // ── Real-time subscription to slots and bookings ────────────────────────
-    const channelSlots = realtimeService.subscribeToSlots(locationId, () => {
-      loadLiveSlots();
-    });
-
-    const channelBookings = realtimeService.subscribeToBookings(() => {
+    const channelSlots = realtimeService.subscribeToSlots(venueId, () => {
       loadLiveSlots();
     });
 
     return () => {
       realtimeService.unsubscribe(channelSlots);
-      realtimeService.unsubscribe(channelBookings);
     };
-  }, [locationId, loadLiveSlots]);
+  }, [venueId, loadLiveSlots]);
 
   // ── Derived state ──────────────────────────────────────────────────────────
   const selectedSlot = slots.find((s) => s.id === selectedSlotId);
 
-  const displaySlots = filterStatus === 'available'
-    ? slots.filter((s) => s.status === 'available')
-    : filterStatus === 'ev'
-    ? slots.filter((s) => s.type === 'EV Charging')
-    : slots;
+  const displaySlots =
+    filterStatus === 'available'
+      ? slots.filter((s) => s.status === 'available')
+      : ['PARKING', 'EV_CHARGER', 'DESK'].includes(filterStatus)
+      ? slots.filter((s) => s.resourceType === filterStatus)
+      : slots;
 
   const availableCount  = slots.filter((s) => s.status === 'available').length;
   const occupiedCount   = slots.filter((s) => s.status === 'occupied' || s.status === 'reserved').length;
@@ -158,12 +130,40 @@ const SlotSelection = ({ parking, bookingDetails, onBack, onContinue }) => {
     setSelectedSlotId(slot.id === selectedSlotId ? null : slot.id);
   };
 
-  const handleProceed = () => {
-    if (!selectedSlotId) {
-      Alert.alert('No Slot Selected', 'Please tap an available slot on the grid to continue.');
+  const handleProceed = async () => {
+    if (!selectedSlot) {
+      Alert.alert('No Slot Selected', 'Please tap an available resource on the grid to continue.');
       return;
     }
-    onContinue?.(selectedSlot);
+    if (isHolding) return;
+    setIsHolding(true);
+
+    try {
+      const startTime = bookingDetails?.startTime || new Date().toISOString();
+      const endTime = bookingDetails?.endTime || new Date(Date.now() + 2 * 3600000).toISOString();
+
+      const res = await bookingService.holdResource({
+        resourceId: selectedSlot.rawId,
+        startTime,
+        endTime,
+      });
+
+      if (!res.success || !res.hold) {
+        Alert.alert(
+          'Slot Unavailable',
+          res.error || 'This space was just held or booked by another user. Please pick another.'
+        );
+        loadLiveSlots();
+        return;
+      }
+
+      onContinue?.({
+        ...selectedSlot,
+        holdToken: res.hold.holdToken,
+      });
+    } finally {
+      setIsHolding(false);
+    }
   };
 
   // ── Slot Cell Renderer ─────────────────────────────────────────────────────
@@ -171,7 +171,8 @@ const SlotSelection = ({ parking, bookingDetails, onBack, onContinue }) => {
     const isSelected = selectedSlotId === slot.id;
     const isOccupied = slot.status === 'occupied' || slot.status === 'reserved';
     const isMaint    = slot.status === 'maintenance';
-    const isEV       = slot.type   === 'EV Charging';
+    const isEV       = slot.resourceType === 'EV_CHARGER';
+    const isDesk     = slot.resourceType === 'DESK';
 
     let cellBg    = '#DCFCE7';   // green tint: available
     let borderClr = '#22C55E';
@@ -210,6 +211,14 @@ const SlotSelection = ({ parking, bookingDetails, onBack, onContinue }) => {
                 name="lightning-bolt"
                 size={10}
                 color="#0052cc"
+                style={{ position: 'absolute', top: 3, right: 4 }}
+              />
+            )}
+            {isDesk && !isSelected && (
+              <MaterialCommunityIcons
+                name="desk"
+                size={10}
+                color="#7C3AED"
                 style={{ position: 'absolute', top: 3, right: 4 }}
               />
             )}
@@ -364,11 +373,13 @@ const SlotSelection = ({ parking, bookingDetails, onBack, onContinue }) => {
         {/* ── Filter Pills ── */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>Facility Spatial Grid Map</Text>
-          <View style={{ flexDirection: 'row', gap: 6 }}>
+          <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
             {[
-              { key: 'all',       label: 'All' },
-              { key: 'available', label: '✓ Free' },
-              { key: 'ev',        label: '⚡ EV' },
+              { key: 'all',        label: 'All' },
+              { key: 'PARKING',    label: '🚗 Park' },
+              { key: 'EV_CHARGER', label: '⚡ EV' },
+              { key: 'DESK',       label: '💻 Desk' },
+              { key: 'available',  label: '✓ Free' },
             ].map((f) => (
               <TouchableOpacity
                 key={f.key}
@@ -436,9 +447,16 @@ const SlotSelection = ({ parking, bookingDetails, onBack, onContinue }) => {
               style={styles.confirmBtn}
               onPress={handleProceed}
               activeOpacity={0.85}
+              disabled={isHolding}
             >
-              <MaterialCommunityIcons name="credit-card-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
-              <Text style={styles.confirmBtnText}>Proceed to Confirm Booking</Text>
+              {isHolding ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <>
+                  <MaterialCommunityIcons name="credit-card-outline" size={20} color="#FFFFFF" style={{ marginRight: 8 }} />
+                  <Text style={styles.confirmBtnText}>Hold 10m & Proceed to Pay</Text>
+                </>
+              )}
             </TouchableOpacity>
           </View>
         ) : (

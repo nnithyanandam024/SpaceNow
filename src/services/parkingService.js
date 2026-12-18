@@ -1,38 +1,54 @@
-import { supabase } from '../config/supabase';
+import { apiRequest } from './apiClient';
 
 export const parkingService = {
   /**
-   * Fetch all parking locations with real-time available slot counts
+   * Fetch nearby venues from Spring Boot + PostGIS, optionally filtered by asset type
+   * @param {{ lat?: number, lng?: number, radiusKm?: number, type?: 'PARKING'|'EV_CHARGER'|'DESK' }} params
    */
-  async getParkingLocations() {
+  async getParkingLocations(params = {}) {
     try {
-      const { data, error } = await supabase
-        .from('parking_locations')
-        .select(`
-          *,
-          parking_slots (
-            slot_id,
-            status,
-            slot_type
-          )
-        `);
+      const qs = new URLSearchParams();
+      if (params.lat != null && params.lng != null) {
+        qs.append('lat', String(params.lat));
+        qs.append('lng', String(params.lng));
+      }
+      if (params.radiusKm != null) {
+        qs.append('radiusKm', String(params.radiusKm));
+      }
+      if (params.type && params.type !== 'ALL') {
+        qs.append('type', params.type);
+      }
 
-      if (error) throw error;
+      const queryStr = qs.toString();
+      const venues = await apiRequest(`/api/venues/nearby${queryStr ? `?${queryStr}` : ''}`);
 
-      // Transform data with calculated slot stats
-      const formattedLocations = (data || []).map((loc) => {
-        const slots = loc.parking_slots || [];
-        const availableCount = slots.filter((s) => s.status === 'AVAILABLE').length;
-        const totalCount = slots.length;
-
+      const formatted = (venues || []).map((v) => {
+        const rate = Number(v.baseHourlyRate || 30);
+        const distKm = Number(v.distanceKm || 0);
         return {
-          ...loc,
-          availableSlots: availableCount,
-          totalSlots: totalCount || loc.total_capacity,
+          id: v.id,
+          location_id: v.id,
+          name: v.name,
+          address: v.address || '',
+          street: v.address || 'Sathyamangalam, TN',
+          city: v.city || 'Sathyamangalam',
+          latitude: v.latitude,
+          longitude: v.longitude,
+          lat: v.latitude,
+          lng: v.longitude,
+          rate,
+          price: `₹${rate}/hr`,
+          distanceKm: distKm,
+          distance: `${distKm} km away`,
+          time: `${Math.max(2, Math.round(distKm * 3 + 2))} mins`,
+          availableSlots: Number(v.availableResources ?? 0),
+          totalSlots: Number(v.totalResources ?? 0),
+          total_capacity: Number(v.totalResources ?? 0),
+          rating: 4.8,
         };
       });
 
-      return { success: true, data: formattedLocations };
+      return { success: true, data: formatted };
     } catch (error) {
       console.error('getParkingLocations Error:', error);
       return { success: false, error: error.message };
@@ -40,87 +56,23 @@ export const parkingService = {
   },
 
   /**
-   * Fetch available parking slots by location ID and vehicle type
+   * Fetch time-window availability for a venue's resources (PARKING, EV_CHARGER, DESK)
    */
-  async getSlotsByLocation(locationId) {
+  async getResourcesForWindow(venueId, { startTime, endTime, type } = {}) {
     try {
-      const { data, error } = await supabase
-        .from('parking_slots')
-        .select('*')
-        .eq('location_id', locationId)
-        .eq('is_active', true)
-        .order('slot_id', { ascending: true });
+      const qs = new URLSearchParams();
+      if (startTime) qs.append('start', startTime);
+      if (endTime) qs.append('end', endTime);
+      if (type && type !== 'ALL') qs.append('type', type);
 
-      if (error) throw error;
-      return { success: true, data: data || [] };
+      const queryStr = qs.toString();
+      const resources = await apiRequest(
+        `/api/venues/${venueId}/resources${queryStr ? `?${queryStr}` : ''}`
+      );
+      return { success: true, data: resources || [] };
     } catch (error) {
-      console.error('getSlotsByLocation Error:', error);
+      console.error('getResourcesForWindow Error:', error);
       return { success: false, error: error.message };
-    }
-  },
-
-  /**
-   * Update Parking Slot Status ('AVAILABLE', 'RESERVED', 'OCCUPIED', 'MAINTENANCE')
-   */
-  async updateSlotStatus(slotId, newStatus) {
-    try {
-      const { data, error } = await supabase
-        .from('parking_slots')
-        .update({ status: newStatus })
-        .eq('slot_id', slotId)
-        .select();
-
-      if (error) throw error;
-      return { success: true, data };
-    } catch (error) {
-      console.error('updateSlotStatus Error:', error);
-      return { success: false, error: error.message };
-    }
-  },
-
-  /**
-   * Fetch Live Occupancy Summary (Analytical View)
-   */
-  async getOccupancySummary() {
-    try {
-      // 1. Try querying parking_locations directly for robust compatibility
-      const { data, error } = await supabase
-        .from('parking_locations')
-        .select(`
-          location_id,
-          total_capacity,
-          parking_slots (
-            slot_id,
-            status
-          )
-        `);
-
-      if (!error && data && data.length > 0) {
-        const summary = data.map((loc) => {
-          const slots = loc.parking_slots || [];
-          const available = slots.filter((s) => s.status === 'AVAILABLE').length;
-          const occupied = slots.filter((s) => s.status === 'OCCUPIED' || s.status === 'RESERVED').length;
-          return {
-            location_id: loc.location_id,
-            total_slots: slots.length || loc.total_capacity || 100,
-            available_slots: available,
-            occupied_slots: occupied,
-          };
-        });
-        return { success: true, data: summary };
-      }
-
-      // 2. Fallback static stats if DB query fails or table empty
-      return {
-        success: true,
-        data: [{ total_slots: 500, available_slots: 142, occupied_slots: 358 }],
-      };
-    } catch (error) {
-      console.error('getOccupancySummary Error:', error);
-      return {
-        success: true,
-        data: [{ total_slots: 500, available_slots: 142, occupied_slots: 358 }],
-      };
     }
   },
 };

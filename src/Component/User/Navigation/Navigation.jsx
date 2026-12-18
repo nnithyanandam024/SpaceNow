@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   SafeAreaView,
   Text,
@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   StatusBar,
   Image,
-  Platform,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import FeatherIcon from 'react-native-vector-icons/Feather';
@@ -14,6 +13,7 @@ import MaterialIcon from 'react-native-vector-icons/MaterialIcons';
 import { styles } from './NavigationStyles';
 import { locationService } from '../../../services/locationService';
 import { buildNavigationMapHTML } from '../../../services/leafletMapService';
+import { osmMapService } from '../../../services/osmMapService';
 
 const Navigation = ({ parking, slotId, onBack, onArrive }) => {
   const [isMuted, setIsMuted] = useState(false);
@@ -34,24 +34,79 @@ const Navigation = ({ parking, slotId, onBack, onArrive }) => {
     ? parking.distance.replace(' away', '').replace(' miles', ' mi').replace(' mile', ' mi')
     : '1.2 km';
 
-  const [userLocation, setUserLocation] = useState(null);
   const [liveDistance, setLiveDistance] = useState(distanceText);
+  const [liveDuration, setLiveDuration] = useState(duration);
+  const [nextTurn, setNextTurn] = useState({
+    distanceText: 'Calculating...',
+    instruction: `Head toward ${destinationName}`,
+    iconName: 'navigation',
+  });
+  const latestRouteRef = useRef(null);
+
+  const getTurnIcon = (modifier = '', type = '') => {
+    if (type === 'arrive') return 'flag';
+    if (modifier.includes('left')) return 'turn-left';
+    if (modifier.includes('right')) return 'turn-right';
+    return 'straight';
+  };
 
   useEffect(() => {
     let watchId = null;
+    let isCancelled = false;
+
+    async function loadOSRMRoute(originLat, originLng) {
+      const routeRes = await osmMapService.getDrivingRoute(
+        { latitude: originLat, longitude: originLng },
+        { latitude: lat, longitude: lng }
+      );
+      if (isCancelled) return;
+
+      if (routeRes.success && routeRes.latLngPath?.length >= 2) {
+        latestRouteRef.current = routeRes.latLngPath;
+        setLiveDistance(`${routeRes.distanceKm} km`);
+        setLiveDuration(`${routeRes.durationMin} min`);
+        if (routeRes.nextStep) {
+          setNextTurn({
+            distanceText: routeRes.nextStep.distanceText,
+            instruction: routeRes.nextStep.instruction,
+            iconName: getTurnIcon(routeRes.nextStep.modifier, routeRes.nextStep.type),
+          });
+        }
+        webViewRef.current?.postMessage(
+          JSON.stringify({
+            type: 'setRoute',
+            coordinates: routeRes.latLngPath,
+            fitBounds: true,
+          })
+        );
+      } else {
+        const dist = locationService.calculateDistance(originLat, originLng, lat, lng);
+        setLiveDistance(`${dist} km`);
+        setNextTurn({
+          distanceText: `${dist} km away`,
+          instruction: `Proceed to ${destinationName}`,
+          iconName: 'straight',
+        });
+      }
+    }
+
     async function initLocation() {
       const hasPerm = await locationService.requestLocationPermission();
       if (hasPerm) {
         const loc = await locationService.getCurrentUserLocation();
-        if (loc) {
-          setUserLocation(loc);
-          const dist = locationService.calculateDistance(loc.latitude, loc.longitude, lat, lng);
-          setLiveDistance(`${dist} km`);
+        if (loc && !isCancelled) {
+          webViewRef.current?.postMessage(
+            JSON.stringify({
+              type: 'updateUserPosition',
+              lat: loc.latitude,
+              lng: loc.longitude,
+            })
+          );
+          await loadOSRMRoute(loc.latitude, loc.longitude);
         }
 
         watchId = locationService.watchUserLocation((updatedLoc) => {
-          if (updatedLoc) {
-            setUserLocation(updatedLoc);
+          if (updatedLoc && !isCancelled) {
             const dist = locationService.calculateDistance(updatedLoc.latitude, updatedLoc.longitude, lat, lng);
             setLiveDistance(`${dist} km`);
             webViewRef.current?.postMessage(
@@ -63,21 +118,22 @@ const Navigation = ({ parking, slotId, onBack, onArrive }) => {
             );
           }
         });
+      } else {
+        await loadOSRMRoute(lat - 0.005, lng - 0.005);
       }
     }
 
     initLocation();
 
     return () => {
+      isCancelled = true;
       if (watchId !== null) locationService.clearWatch(watchId);
     };
-  }, [lat, lng]);
+  }, [lat, lng, destinationName]);
 
-  const mapHTML = buildNavigationMapHTML(
-    lat,
-    lng,
-    userLocation?.latitude,
-    userLocation?.longitude
+  const mapHTML = useMemo(
+    () => buildNavigationMapHTML(lat, lng),
+    [lat, lng]
   );
 
   const handleRecenter = () => {
@@ -114,6 +170,17 @@ const Navigation = ({ parking, slotId, onBack, onArrive }) => {
           mixedContentMode="always"
           allowUniversalAccessFromFileURLs
           allowFileAccess
+          onLoadEnd={() => {
+            if (latestRouteRef.current) {
+              webViewRef.current?.postMessage(
+                JSON.stringify({
+                  type: 'setRoute',
+                  coordinates: latestRouteRef.current,
+                  fitBounds: true,
+                })
+              );
+            }
+          }}
           onError={(e) => console.warn('[NavMap] WebView error:', e.nativeEvent)}
         />
 
@@ -133,11 +200,11 @@ const Navigation = ({ parking, slotId, onBack, onArrive }) => {
         {/* Dynamic Route Instruction Bar */}
         <View style={styles.routeBanner}>
           <View style={styles.turnCircle}>
-            <MaterialIcon name="turn-left" size={26} color="#FFFFFF" />
+            <MaterialIcon name={nextTurn.iconName} size={26} color="#FFFFFF" />
           </View>
           <View style={styles.routeBannerTextCol}>
-            <Text style={styles.distanceText}>In 200m</Text>
-            <Text style={styles.instructionText}>Turn Left on 5th Avenue</Text>
+            <Text style={styles.distanceText}>{nextTurn.distanceText}</Text>
+            <Text style={styles.instructionText} numberOfLines={1}>{nextTurn.instruction}</Text>
           </View>
         </View>
       </View>
@@ -170,7 +237,7 @@ const Navigation = ({ parking, slotId, onBack, onArrive }) => {
           <View style={styles.metricItem}>
             <FeatherIcon name="clock" size={16} color="#6B7280" />
             <Text style={styles.metricLabel}>Est. Time</Text>
-            <Text style={styles.metricValue}>{duration}</Text>
+            <Text style={styles.metricValue}>{liveDuration}</Text>
           </View>
           <View style={styles.metricDivider} />
           <View style={styles.metricItem}>

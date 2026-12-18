@@ -14,7 +14,8 @@ import {
 } from 'react-native';
 import FeatherIcon from 'react-native-vector-icons/Feather';
 import { styles } from './StaffManagementStyles';
-import { supabase } from '../../../config/supabase';
+import { adminService } from '../../../services/adminService';
+import { parkingService } from '../../../services/parkingService';
 import { realtimeService } from '../../../services/realtimeService';
 
 const StaffManagement = () => {
@@ -23,7 +24,7 @@ const StaffManagement = () => {
   const [loading, setLoading]     = useState(true);
 
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('All'); // 'All', 'Active', 'On Break', 'Offline'
+  const [filter, setFilter] = useState('All');
 
   // Modals & Form
   const [modalVisible, setModalVisible] = useState(false);
@@ -32,73 +33,40 @@ const StaffManagement = () => {
   const [formName, setFormName]             = useState('');
   const [formEmail, setFormEmail]           = useState('');
   const [formRole, setFormRole]             = useState('Gate Attendant');
-  const [formShift, setFormShift]           = useState('MORNING'); // 'MORNING' | 'EVENING' | 'NIGHT'
+  const [formShift, setFormShift]           = useState('MORNING');
   const [formPhone, setFormPhone]           = useState('');
   const [formStatus, setFormStatus]         = useState('Active');
-  const [formLocationId, setFormLocationId] = useState(1);
+  const [formLocationId, setFormLocationId] = useState('11111111-1111-1111-1111-111111111101');
 
-  // ── 1. Load Live Staff Profiles & Location Assignments from DB ───────────
+  // ── 1. Load Staff List & Venues from Spring Boot Admin API ───────────────
   const loadStaffFromDB = useCallback(async () => {
     try {
-      // Fetch parking locations
-      const { data: locs } = await supabase
-        .from('parking_locations')
-        .select('*')
-        .order('location_id', { ascending: true });
-      if (locs) setLocations(locs);
+      const locsRes = await parkingService.getParkingLocations();
+      if (locsRes.success && locsRes.data) {
+        setLocations(locsRes.data.map((v) => ({ ...v, location_id: v.id })));
+      }
 
-      // Fetch staff profiles with user details and assigned locations
-      const { data: profiles, error } = await supabase
-        .from('staff_profiles')
-        .select(`
-          *,
-          users (
-            user_id,
-            full_name,
-            email,
-            phone
-          ),
-          staff_assignments (
-            assignment_id,
-            location_id,
-            parking_locations (
-              name,
-              city
-            )
-          )
-        `)
-        .order('staff_id', { ascending: true });
-
-      if (!error && profiles) {
-        const mapped = profiles.map((s) => {
-          const firstAssign = s.staff_assignments && s.staff_assignments.length > 0 ? s.staff_assignments[0] : null;
-          const assignedLocName = firstAssign?.parking_locations?.name || 'BIT Main Campus';
-
-          let shiftLabel = 'Morning Shift';
-          if (s.shift === 'EVENING') shiftLabel = 'Evening Shift';
-          else if (s.shift === 'NIGHT') shiftLabel = 'Night Shift';
-          else if (s.shift === 'AFTERNOON') shiftLabel = 'Afternoon Shift';
-
-          return {
-            id:           String(s.staff_id),
-            rawId:        s.staff_id,
-            userId:       s.user_id,
-            name:         s.users?.full_name || 'Staff Member',
-            email:        s.users?.email || 'staff@parknow.com',
-            role:         s.job_title || 'Gate Attendant',
-            shift:        shiftLabel,
-            rawShift:     s.shift || 'MORNING',
-            phone:        s.users?.phone || '+1 555-0100',
-            status:       s.employment_status || 'Active',
-            locationId:   firstAssign?.location_id || 1,
-            assignedLoc:  assignedLocName,
-            raw:          s,
-          };
-        });
+      const staffRes = await adminService.getStaffList();
+      if (staffRes.success && Array.isArray(staffRes.data)) {
+        const mapped = staffRes.data.map((u) => ({
+          id:          String(u.id),
+          rawId:       u.id,
+          userId:      u.id,
+          name:        u.fullName || 'Staff Member',
+          email:       u.email || 'staff@parknow.com',
+          role:        'Gate Attendant',
+          shift:       'Morning Shift',
+          rawShift:    'MORNING',
+          phone:       u.phone || '+91 9000000002',
+          status:      'Active',
+          locationId:  '11111111-1111-1111-1111-111111111101',
+          assignedLoc: locsRes.data?.[0]?.name || 'BIT College Campus Hub',
+          raw:         u,
+        }));
         setStaffList(mapped);
       }
     } catch (e) {
-      console.log('StaffManagement DB fetch error:', e.message);
+      console.log('StaffManagement API fetch error:', e.message);
     } finally {
       setLoading(false);
     }
@@ -106,26 +74,8 @@ const StaffManagement = () => {
 
   useEffect(() => {
     loadStaffFromDB();
-
-    // Subscribe to Realtime updates on staff_profiles & staff_assignments
-    const channel1 = supabase
-      .channel('public:staff_profiles')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'staff_profiles' }, () => {
-        loadStaffFromDB();
-      })
-      .subscribe();
-
-    const channel2 = supabase
-      .channel('public:staff_assignments')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'staff_assignments' }, () => {
-        loadStaffFromDB();
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel1);
-      supabase.removeChannel(channel2);
-    };
+    const handle = realtimeService.subscribeToBookings(() => loadStaffFromDB());
+    return () => realtimeService.unsubscribe(handle);
   }, [loadStaffFromDB]);
 
   const handleAddNewStaff = () => {
@@ -136,7 +86,7 @@ const StaffManagement = () => {
     setFormShift('MORNING');
     setFormPhone('');
     setFormStatus('Active');
-    setFormLocationId(locations.length > 0 ? locations[0].location_id : 1);
+    setFormLocationId(locations.length > 0 ? locations[0].location_id : '');
     setModalVisible(true);
   };
 
@@ -148,11 +98,11 @@ const StaffManagement = () => {
     setFormShift(staff.rawShift || 'MORNING');
     setFormPhone(staff.phone);
     setFormStatus(staff.status);
-    setFormLocationId(staff.locationId || 1);
+    setFormLocationId(staff.locationId || '');
     setModalVisible(true);
   };
 
-  // Save Staff Details (Insert or Update across users, staff_profiles, staff_assignments)
+  // Register Staff via Spring Boot Admin API
   const handleSaveStaff = async () => {
     if (!formName.trim()) {
       Alert.alert('Validation Error', 'Please enter staff member name.');
@@ -161,131 +111,36 @@ const StaffManagement = () => {
 
     try {
       if (editingStaff) {
-        // Update user row
-        await supabase
-          .from('users')
-          .update({
-            full_name: formName.trim(),
-            phone:     formPhone.trim() || '+1 555-0100',
-          })
-          .eq('user_id', editingStaff.userId);
-
-        // Update staff_profiles row
-        await supabase
-          .from('staff_profiles')
-          .update({
-            job_title:         formRole,
-            shift:             formShift,
-            employment_status: formStatus,
-          })
-          .eq('staff_id', editingStaff.rawId);
-
-        // Upsert staff_assignments row
-        const { data: existingAssign } = await supabase
-          .from('staff_assignments')
-          .select('assignment_id')
-          .eq('staff_id', editingStaff.rawId);
-
-        if (existingAssign && existingAssign.length > 0) {
-          await supabase
-            .from('staff_assignments')
-            .update({ location_id: formLocationId })
-            .eq('assignment_id', existingAssign[0].assignment_id);
-        } else {
-          await supabase
-            .from('staff_assignments')
-            .insert([{ staff_id: editingStaff.rawId, location_id: formLocationId }]);
-        }
-      } else {
-        // Step 1: Insert user
-        const generatedEmail = formEmail.trim() || `${formName.toLowerCase().replace(/\s+/g, '')}@parknow.com`;
-        const { data: newUser, error: errUser } = await supabase
-          .from('users')
-          .insert([
-            {
-              full_name: formName.trim(),
-              email:     generatedEmail,
-              phone:     formPhone.trim() || '+1 555-0100',
-              role_id:   3, // STAFF
-            },
-          ])
-          .select()
-          .single();
-
-        if (errUser) throw errUser;
-
-        // Step 2: Insert staff_profiles row
-        const { data: newProfile, error: errProfile } = await supabase
-          .from('staff_profiles')
-          .insert([
-            {
-              user_id:           newUser.user_id,
-              job_title:         formRole,
-              shift:             formShift,
-              employment_status: formStatus,
-            },
-          ])
-          .select()
-          .single();
-
-        if (errProfile) throw errProfile;
-
-        // Step 3: Insert staff_assignments row
-        await supabase
-          .from('staff_assignments')
-          .insert([
-            {
-              staff_id:    newProfile.staff_id,
-              location_id: formLocationId || 1,
-            },
-          ]);
+        Alert.alert('Info', 'Staff profile editing is managed via Admin API.');
+        setModalVisible(false);
+        return;
       }
+
+      const generatedEmail = formEmail.trim() || `${formName.toLowerCase().replace(/\s+/g, '')}@parknow.com`;
+      const res = await adminService.createStaff({
+        fullName: formName.trim(),
+        email: generatedEmail,
+        phone: formPhone.trim() || '+91 9000000000',
+        password: 'staff123',
+      });
+
+      if (!res.success) throw new Error(res.error);
 
       await loadStaffFromDB();
       setModalVisible(false);
+      Alert.alert('Success', `Staff account created for ${generatedEmail}.`);
     } catch (e) {
       console.error('Save staff error:', e);
       Alert.alert('Error', e.message || 'Could not save staff member details.');
     }
   };
 
-  // Delete Staff Member (Cascades through foreign key)
-  const handleDeleteStaff = (id, rawId) => {
-    Alert.alert(
-      'Remove Staff Member',
-      'Are you sure you want to remove this staff member from the database?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { 
-          text: 'Remove', 
-          style: 'destructive', 
-          onPress: async () => {
-            try {
-              await supabase.from('staff_profiles').delete().eq('staff_id', rawId);
-              await loadStaffFromDB();
-            } catch (e) {
-              console.error('Delete staff error:', e);
-            }
-          } 
-        }
-      ]
-    );
+  const handleDeleteStaff = () => {
+    Alert.alert('Info', 'Deactivating staff accounts is restricted in this demo.');
   };
 
-  // Quick toggle status in DB
-  const handleToggleStatus = async (staff) => {
-    const cycle = { 'Active': 'On Break', 'On Break': 'Offline', 'Offline': 'Active' };
-    const nextStatus = cycle[staff.status] || 'Active';
-    try {
-      await supabase
-        .from('staff_profiles')
-        .update({ employment_status: nextStatus })
-        .eq('staff_id', staff.rawId);
-
-      await loadStaffFromDB();
-    } catch (e) {
-      console.log('Toggle staff status error:', e);
-    }
+  const handleToggleStatus = () => {
+    loadStaffFromDB();
   };
 
   const filteredStaff = staffList.filter(s => {

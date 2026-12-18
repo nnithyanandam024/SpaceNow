@@ -15,7 +15,8 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import Navbar from '../components/navbar';
 import { styles } from './ManualBookingStyles';
-import { supabase } from '../../../config/supabase';
+import { parkingService } from '../../../services/parkingService';
+import { staffService } from '../../../services/staffService';
 
 const getTodayDateString = (offsetDays = 0) => {
   const d = new Date();
@@ -95,7 +96,7 @@ const ManualBooking = ({ onBack, onBookingSuccess, onNavigateToScanner, onNaviga
     return { hours, minutes };
   };
 
-  // ── Fetch slots for location from Supabase with date & time-based availability check ──────
+  // ── Fetch resources for venue from Spring Boot with date & time-based availability ──────
   const fetchTimebasedSlots = useCallback(async () => {
     setLoadingSlots(true);
     try {
@@ -107,34 +108,35 @@ const ManualBooking = ({ onBack, onBookingSuccess, onNavigateToScanner, onNaviga
       const startIso = dIn && tIn ? new Date(new Date(dIn).setHours(tIn.hours, tIn.minutes, 0, 0)).toISOString() : new Date().toISOString();
       const endIso = dOut && tOut ? new Date(new Date(dOut).setHours(tOut.hours, tOut.minutes, 0, 0)).toISOString() : new Date(Date.now() + 2 * 3600000).toISOString();
 
-      const { data: slotsData } = await supabase
-        .from('parking_slots')
-        .select('*, parking_locations(name)')
-        .eq('location_id', 1)
-        .eq('is_active', true)
-        .order('slot_id', { ascending: true });
+      let venueId = '11111111-1111-1111-1111-111111111101';
+      let venueName = 'BIT College Campus Hub';
+      const venuesRes = await parkingService.getParkingLocations();
+      if (venuesRes.success && venuesRes.data?.length > 0) {
+        venueId = venuesRes.data[0].id;
+        venueName = venuesRes.data[0].name;
+      }
 
-      const { data: overlappingBookings } = await supabase
-        .from('bookings')
-        .select('slot_id')
-        .eq('location_id', 1)
-        .in('status', ['CONFIRMED', 'CHECKED_IN'])
-        .lt('start_time', endIso)
-        .gt('end_time', startIso);
+      const res = await parkingService.getResourcesForWindow(venueId, {
+        startTime: startIso,
+        endTime: endIso,
+      });
 
-      const bookedSet = new Set((overlappingBookings || []).map((b) => Number(b.slot_id)));
-
-      if (slotsData && slotsData.length > 0) {
-        const mappedSlots = slotsData.map(s => ({
-          ...s,
-          timebasedStatus: bookedSet.has(Number(s.slot_id)) ? 'OCCUPIED' : s.status,
+      if (res.success && Array.isArray(res.data)) {
+        const mappedSlots = res.data.map((r) => ({
+          slot_id: r.id,
+          slot_number: r.code,
+          slot_type: r.resourceType === 'EV_CHARGER' ? 'EV' : r.resourceType,
+          status: r.availableForWindow ? 'AVAILABLE' : 'OCCUPIED',
+          timebasedStatus: r.availableForWindow ? 'AVAILABLE' : 'OCCUPIED',
+          location_id: r.venueId,
+          parking_locations: { name: venueName },
         }));
         setAllSlots(mappedSlots);
 
-        const avail = slotsData.filter((s) => !bookedSet.has(Number(s.slot_id)) && s.status !== 'MAINTENANCE');
+        const avail = mappedSlots.filter((s) => s.status === 'AVAILABLE');
         setAvailableSlots(avail);
         if (avail.length > 0) {
-          setSelectedSlot((prev) => (prev && avail.some(a => a.slot_id === prev.slot_id) ? prev : avail[0]));
+          setSelectedSlot((prev) => (prev && avail.some((a) => a.slot_id === prev.slot_id) ? prev : avail[0]));
         }
       }
     } catch (e) {
@@ -263,115 +265,38 @@ const ManualBooking = ({ onBack, onBookingSuccess, onNavigateToScanner, onNaviga
     setIsSubmitting(true);
 
     try {
-      const startTime = toISOString(inDate, inTime);
-      const startDateTimeObj = parseDateString(inDate) || new Date();
-      const tObj = parseTimeString(inTime);
-      if (tObj) startDateTimeObj.setHours(tObj.hours, tObj.minutes, 0, 0);
+      let hours = 2;
+      if (duration === '1 Hour') hours = 1;
+      else if (duration === '2 Hours') hours = 2;
+      else if (duration === '4 Hours') hours = 4;
+      else if (duration === 'Full Day') hours = 12;
+      else if (duration === 'Custom' && computedHours) hours = Math.max(1, Math.ceil(computedHours));
 
-      // Fix NOT-NULL constraint for end_time: For Open Slot or missing end time, set default 24h from start
-      let endTime = new Date(startDateTimeObj.getTime() + 24 * 60 * 60 * 1000).toISOString();
-      if (duration !== 'Open Slot' && outDate && outTime) {
-        endTime = toISOString(outDate, outTime);
+      const res = await staffService.createManualBooking({
+        resourceId: selectedSlot.slot_id,
+        vehicleNumber: vehicleNumber.trim().toUpperCase(),
+        paymentMethod: 'CASH',
+        durationHours: hours,
+      });
+
+      if (!res.success || !res.booking) {
+        throw new Error(res.error || 'Could not create booking.');
       }
 
-      const bookingCode = `PN-ST-${Math.floor(10000 + Math.random() * 90000)}`;
-
-      // 1. Get or create a guest user record for walk-in customer
-      let userId = 4; // default fallback user_id
-      const { data: existingUser } = await supabase
-        .from('users')
-        .select('user_id')
-        .eq('phone', phoneNumber.trim() || '0000000000')
-        .single();
-      if (existingUser?.user_id) userId = existingUser.user_id;
-
-      // 2. Upsert vehicle record
-      const { data: vehicle } = await supabase
-        .from('vehicles')
-        .upsert([{
-          user_id: userId,
-          vehicle_number: vehicleNumber.trim().toUpperCase(),
-          vehicle_type: '4-WHEELER',
-          model_name: vehicleType,
-          status: 'ACTIVE',
-        }], { onConflict: 'vehicle_number' })
-        .select('vehicle_id')
-        .single();
-
-      const vehicleId = vehicle?.vehicle_id || 1;
-
-      // Pricing Rule:
-      // Open Slot Bookings: Base Fee (₹20) + ₹35/hr
-      // Fixed-Duration Bookings: Flat Rate ₹30/hr (no base fee)
-      let calculatedAmount = 60;
-      if (duration === 'Open Slot') {
-        const hrs = computedHours || 2;
-        calculatedAmount = 20 + Math.round(hrs * 35);
-      } else if (duration === '1 Hour') {
-        calculatedAmount = 30;
-      } else if (duration === '2 Hours') {
-        calculatedAmount = 60;
-      } else if (duration === '4 Hours') {
-        calculatedAmount = 120;
-      } else if (duration === 'Full Day') {
-        calculatedAmount = 360; // 12 hrs x 30
-      } else if (duration === 'Custom' && computedHours) {
-        calculatedAmount = Math.round(computedHours * 30);
-      }
-
-      // 3. Insert booking record with valid non-null end_time
-      const { data: booking, error: bookingError } = await supabase
-        .from('bookings')
-        .insert([{
-          booking_code:  bookingCode,
-          user_id:       userId,
-          location_id:   selectedSlot.location_id || 1,
-          slot_id:       selectedSlot.slot_id,
-          vehicle_id:    vehicleId,
-          start_time:    startTime,
-          end_time:      endTime,
-          total_amount:  calculatedAmount,
-          booking_type:  'MANUAL_SPOT',  // valid enum: ONLINE | MANUAL_SPOT
-          status:        'CONFIRMED',
-        }])
-        .select()
-        .single();
-
-      if (bookingError) throw bookingError;
-
-      // 4. Mark slot as RESERVED → triggers Realtime on ALL subscribed pages
-      await supabase
-        .from('parking_slots')
-        .update({ status: 'RESERVED' })
-        .eq('slot_id', selectedSlot.slot_id);
-
-      // 5. Insert payment record in public.payments table
-      const txnId = `TXN-ST-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
-      await supabase.from('payments').insert([
-        {
-          booking_id: booking.booking_id,
-          amount: calculatedAmount,
-          payment_method: 'CASH',
-          payment_status: 'COMPLETED',
-          transaction_id: txnId,
-          collected_by_staff_id: 1,
-          paid_at: new Date().toISOString(),
-        },
-      ]);
-
-      // 6. Notify parent and navigate directly to BookingSuccess screen
+      const booking = res.booking;
       if (onBookingSuccess) {
         onBookingSuccess({
-          name:          customerName,
-          lpn:           vehicleNumber.trim().toUpperCase(),
-          slotClass:     vehicleType.split(' / ')[0],
-          lot:           selectedSlot.parking_locations?.name || 'Central Plaza',
-          zone:          `Zone ${selectedSlot.slot_number?.charAt(0) || 'A'}`,
-          slotNum:       selectedSlot.slot_number || 'A-101',
-          time:          duration,
-          payment:       'PENDING',
-          bookingCode:   bookingCode,
-          bookingId:     booking?.booking_id,
+          name:        customerName,
+          lpn:         booking.vehicleNumber || vehicleNumber.trim().toUpperCase(),
+          slotClass:   vehicleType.split(' / ')[0],
+          lot:         booking.venueName || selectedSlot.parking_locations?.name || 'BIT College Campus Hub',
+          zone:        `Zone ${selectedSlot.slot_number?.charAt(0) || 'A'}`,
+          slotNum:     booking.resourceCode || selectedSlot.slot_number || 'A-101',
+          time:        duration,
+          payment:     'COMPLETED',
+          bookingCode: booking.bookingCode,
+          bookingId:   booking.id,
+          qrSignature: booking.qrSignature,
         });
       }
     } catch (e) {

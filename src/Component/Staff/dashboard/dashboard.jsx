@@ -17,6 +17,7 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import Navbar from '../components/navbar';
 import { styles } from './dashboardstyles';
 import { parkingService } from '../../../services/parkingService';
+import { staffService } from '../../../services/staffService';
 import { realtimeService } from '../../../services/realtimeService';
 
 const Dashboard = ({
@@ -39,74 +40,30 @@ const Dashboard = ({
   const [logSearchQuery, setLogSearchQuery] = useState('');
   const [logFilter, setLogFilter]         = useState('all'); // 'all' | 'entry' | 'exit' | 'failed'
 
-  // ── Load Occupancy Stats & Live DB Verification Logs ───────────────────────
+  // ── Load Occupancy Stats & Live DB Activity from Spring Boot ───────────────
   const fetchActivityLogs = async () => {
     try {
-      const { supabase } = await import('../../../config/supabase');
-      
-      // 1. Fetch verification_logs joined with bookings, parking_slots & vehicles
-      const { data: logs, error } = await supabase
-        .from('verification_logs')
-        .select(`
-          *,
-          bookings (
-            booking_code,
-            parking_slots (slot_number),
-            vehicles (vehicle_number)
-          )
-        `)
-        .order('created_at', { ascending: false })
-        .limit(20);
-
-      if (!error && logs && logs.length > 0) {
-        const mapped = logs.map((l) => {
-          const dt = new Date(l.created_at || Date.now());
+      const res = await staffService.listRecentBookings();
+      if (res.success && Array.isArray(res.data)) {
+        const mapped = res.data.slice(0, 20).map((b) => {
+          const dt = new Date(b.createdAt || Date.now());
           const timeStr = dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
           const dateStr = dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
 
           return {
-            id:          String(l.log_id),
-            lpn:         l.bookings?.vehicles?.vehicle_number || 'TN-38-AB-1234',
-            code:        l.bookings?.booking_code || 'PN-BK-0000',
-            slotNum:     l.bookings?.parking_slots?.slot_number || 'A-101',
-            type:        l.action === 'ENTRY_SCAN' ? 'in' : 'out',
-            action:      l.action,
-            status:      l.status || 'SUCCESS',
-            details:     `Slot ${l.bookings?.parking_slots?.slot_number || 'A-101'} • ${timeStr}`,
-            fullTime:    `${dateStr} • ${timeStr}`,
-            remarks:     l.remarks || 'Verification attempt logged',
+            id:       b.id,
+            lpn:      b.vehicleNumber || 'TN-38-AB-1234',
+            code:     b.bookingCode,
+            slotNum:  b.resourceCode || 'A-101',
+            type:     b.status === 'COMPLETED' ? 'out' : 'in',
+            action:   b.status === 'COMPLETED' ? 'EXIT_SCAN' : 'ENTRY_SCAN',
+            status:   b.status === 'CANCELLED' ? 'FAILED' : 'SUCCESS',
+            details:  `Slot ${b.resourceCode || 'A-101'} • ${timeStr}`,
+            fullTime: `${dateStr} • ${timeStr}`,
+            remarks:  `${b.resourceType || 'PARKING'} • ${b.venueName || ''}`,
           };
         });
         setActivityLogs(mapped);
-      } else {
-        // Fallback to recent bookings if verification_logs is empty
-        const { data: recentBookings } = await supabase
-          .from('bookings')
-          .select('*, parking_slots(slot_number), vehicles(vehicle_number)')
-          .order('created_at', { ascending: false })
-          .limit(10);
-
-        if (recentBookings && recentBookings.length > 0) {
-          const mapped = recentBookings.map((b) => {
-            const dt = new Date(b.created_at || Date.now());
-            const timeStr = dt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-            const dateStr = dt.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
-
-            return {
-              id:       String(b.booking_id),
-              lpn:      b.vehicles?.vehicle_number || 'TN-38-AB-1234',
-              code:     b.booking_code,
-              slotNum:  b.parking_slots?.slot_number || 'A-101',
-              type:     'in',
-              action:   'ENTRY_SCAN',
-              status:   b.status === 'CONFIRMED' ? 'SUCCESS' : b.status,
-              details:  `Slot ${b.parking_slots?.slot_number || 'A-101'} • ${timeStr}`,
-              fullTime: `${dateStr} • ${timeStr}`,
-              remarks:  `Booking ${b.booking_code} created`,
-            };
-          });
-          setActivityLogs(mapped);
-        }
       }
     } catch (e) {
       console.log('Dashboard fetchActivityLogs error:', e.message);
@@ -118,15 +75,19 @@ const Dashboard = ({
   useEffect(() => {
     async function loadSlots() {
       try {
-        const res = await parkingService.getOccupancySummary();
+        const res = await parkingService.getParkingLocations();
         if (res.success && res.data && res.data.length > 0) {
           const totals = res.data.reduce(
-            (acc, loc) => ({
-              available: acc.available + (loc.available_slots || 0),
-              occupied:  acc.occupied + (loc.occupied_slots || 0),
-              reserved:  acc.reserved + (loc.reserved_slots || 0),
-              total:     acc.total + (loc.total_slots || 0),
-            }),
+            (acc, loc) => {
+              const total = loc.totalSlots || 0;
+              const avail = loc.availableSlots || 0;
+              return {
+                available: acc.available + avail,
+                occupied: acc.occupied + Math.max(0, total - avail),
+                reserved: 0,
+                total: acc.total + total,
+              };
+            },
             { available: 0, occupied: 0, reserved: 0, total: 0 }
           );
           setLiveSlots(totals);

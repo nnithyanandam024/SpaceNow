@@ -254,7 +254,7 @@ const ConfirmBooking = ({ parking, selectedSlot, onBack, onConfirm }) => {
       : toISOString(outDate, outTime);
 
     const bookingPayload = {
-      locationId: Number(String(parking?.id || '1').replace(/\D/g, '')) || 1,
+      locationId: parking?.id || parking?.location_id || '11111111-1111-1111-1111-111111111101',
       slotId: slotRawId,
       slotNumber: slotNumber,
       vehicleNumber: vehicleNumber,

@@ -14,7 +14,7 @@ import Feather from 'react-native-vector-icons/Feather';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Navbar from './components/navbar';
 import { styles } from './BookingsListStyles';
-import { supabase } from '../../config/supabase';
+import { staffService } from '../../services/staffService';
 import { realtimeService } from '../../services/realtimeService';
 
 const BookingsList = ({ onNavigateToScreen }) => {
@@ -33,27 +33,14 @@ const BookingsList = ({ onNavigateToScreen }) => {
   const [actionLoading, setActionLoading]     = useState(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState('');
 
-  // ── 1. Fetch live bookings from Supabase public.bookings ─────────────────
+  // ── 1. Fetch live bookings from Spring Boot /api/staff/bookings ──────────
   const loadBookingsFromDB = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('bookings')
-        .select(`
-          *,
-          users (full_name, phone, email),
-          parking_locations (name, address),
-          parking_slots (slot_number, floor_level),
-          vehicles (vehicle_number, vehicle_type, model_name)
-        `)
-        .order('created_at', { ascending: false });
-
-      if (!error && data) {
-        const mapped = data.map((b) => {
-          const name = b.users?.full_name || 'Walk-in Customer';
-          const parts = name.trim().split(' ');
-          const initials = parts.length > 1 
-            ? `${parts[0][0]}${parts[1][0]}`.toUpperCase()
-            : name.slice(0, 2).toUpperCase();
+      const res = await staffService.listRecentBookings();
+      if (res.success && Array.isArray(res.data)) {
+        const mapped = res.data.map((b) => {
+          const name = b.vehicleNumber || b.bookingCode || 'Guest';
+          const initials = name.slice(0, 2).toUpperCase();
 
           let statusLabel = 'Expected';
           let avatarBg    = '#FEF3C7';
@@ -73,32 +60,32 @@ const BookingsList = ({ onNavigateToScreen }) => {
             avatarColor = '#EF4444';
           }
 
-          const startDt = new Date(b.start_time);
-          const endDt   = new Date(b.end_time);
+          const startDt = new Date(b.startTime);
+          const endDt   = new Date(b.endTime);
 
           const startStr = startDt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
           const endStr   = endDt.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
           const dateStr  = startDt.toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
 
           return {
-            id:           String(b.booking_id),
-            rawId:        b.booking_id,
-            code:         b.booking_code,
-            name:         name,
-            phone:        b.users?.phone || 'N/A',
+            id:           b.id,
+            rawId:        b.id,
+            code:         b.bookingCode,
+            name:         b.vehicleNumber ? `Vehicle ${b.vehicleNumber}` : b.bookingCode,
+            phone:        'Registered',
             initials:     initials,
             avatarBg:     avatarBg,
             avatarColor:  avatarColor,
-            lpn:          b.vehicles?.vehicle_number || 'N/A',
-            model:        b.vehicles?.model_name || b.vehicles?.vehicle_type || 'Standard 4-Wheeler',
+            lpn:          b.vehicleNumber || 'N/A',
+            model:        b.resourceType || 'PARKING',
             status:       statusLabel,
             rawStatus:    b.status,
-            slot:         b.parking_slots?.slot_number ? `Slot ${b.parking_slots.slot_number}` : 'A-101',
-            slotId:       b.slot_id,
-            location:     b.parking_locations?.name || 'BIT College Campus Parking',
+            slot:         b.resourceCode ? `Slot ${b.resourceCode}` : 'A-101',
+            slotId:       b.resourceId,
+            location:     b.venueName || 'BIT College Campus Hub',
             timeWindow:   `${startStr} - ${endStr}`,
             dateStr:      dateStr,
-            amount:       `₹${Number(b.total_amount || 60).toFixed(2)}`,
+            amount:       `₹${Number(b.amount || 60).toFixed(2)}`,
             raw:          b,
           };
         });
@@ -157,59 +144,20 @@ const BookingsList = ({ onNavigateToScreen }) => {
     if (!actionBooking) return;
     setActionLoading(true);
     try {
-      const now = new Date().toISOString();
       const bId = actionBooking.rawId;
-      const sId = actionBooking.slotId;
 
       if (actionType === 'CHECK_IN') {
-        // Update booking to CHECKED_IN
-        await supabase
-          .from('bookings')
-          .update({ status: 'CHECKED_IN', actual_check_in: now })
-          .eq('booking_id', bId);
-
-        // Update slot to OCCUPIED
-        if (sId) {
-          await supabase.from('parking_slots').update({ status: 'OCCUPIED' }).eq('slot_id', sId);
-        }
-
-        // Log entry scan
-        await supabase.from('verification_logs').insert([{
-          booking_id: bId,
-          verified_by_staff_id: 1,
-          action: 'ENTRY_SCAN',
-          status: 'SUCCESS',
-          remarks: `Manual check-in confirmed for vehicle ${actionBooking.lpn}`,
-        }]);
-
+        const res = await staffService.checkInBooking(bId);
+        if (!res.success) throw new Error(res.error || 'Check-in failed.');
         setActionSuccessMsg(`Vehicle ${actionBooking.lpn} successfully checked in to ${actionBooking.slot}!`);
       } else {
-        // Update booking to COMPLETED
-        await supabase
-          .from('bookings')
-          .update({ status: 'COMPLETED', actual_check_out: now })
-          .eq('booking_id', bId);
-
-        // Update slot to AVAILABLE
-        if (sId) {
-          await supabase.from('parking_slots').update({ status: 'AVAILABLE' }).eq('slot_id', sId);
-        }
-
-        // Log exit scan
-        await supabase.from('verification_logs').insert([{
-          booking_id: bId,
-          verified_by_staff_id: 1,
-          action: 'EXIT_SCAN',
-          status: 'SUCCESS',
-          remarks: `Manual check-out confirmed for vehicle ${actionBooking.lpn}`,
-        }]);
-
+        const res = await staffService.checkOutBooking(bId);
+        if (!res.success) throw new Error(res.error || 'Check-out failed.');
         setActionSuccessMsg(`Vehicle ${actionBooking.lpn} checked out and ${actionBooking.slot} released!`);
       }
 
       await loadBookingsFromDB();
 
-      // Auto-close modal after success message
       setTimeout(() => {
         setShowActionModal(false);
         setActionSuccessMsg('');

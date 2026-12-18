@@ -1,109 +1,86 @@
-import { supabase } from '../config/supabase';
+import { apiRequest } from './apiClient';
 
 export const adminService = {
-  /**
-   * Fetch all staff members with shift & role information
-   */
+  async getDashboardSummary() {
+    try {
+      const data = await apiRequest('/api/admin/dashboard');
+      return { success: true, data };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+
+  async getAuditLogs() {
+    try {
+      const data = await apiRequest('/api/admin/logs');
+      return { success: true, data: data || [] };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+
   async getStaffList() {
     try {
-      const { data, error } = await supabase
-        .from('staff_profiles')
-        .select(`
-          staff_id,
-          job_title,
-          shift,
-          employment_status,
-          users (
-            user_id,
-            full_name,
-            email,
-            phone
-          )
-        `);
-
-      if (error) throw error;
-      return { success: true, data };
+      const data = await apiRequest('/api/admin/staff');
+      return { success: true, data: data || [] };
     } catch (error) {
-      console.error('getStaffList Error:', error);
       return { success: false, error: error.message };
     }
   },
 
-  /**
-   * Add a new Staff Member
-   */
-  async createStaff({ fullName, email, phone, password, jobTitle, shift }) {
+  async createStaff({ fullName, email, phone, password }) {
     try {
-      // 1. Get STAFF role_id
-      const { data: role } = await supabase
-        .from('roles')
-        .select('role_id')
-        .eq('role_name', 'STAFF')
-        .single();
-
-      // 2. Create User account
-      const { data: user, error: userError } = await supabase
-        .from('users')
-        .insert([
-          {
-            full_name: fullName,
-            email: email,
-            phone: phone,
-            password_hash: password,
-            role_id: role.role_id,
-          },
-        ])
-        .select()
-        .single();
-
-      if (userError) throw userError;
-
-      // 3. Create Staff Profile
-      const { data: staff, error: staffError } = await supabase
-        .from('staff_profiles')
-        .insert([
-          {
-            user_id: user.user_id,
-            job_title: jobTitle,
-            shift: shift,
-            employment_status: 'Active',
-          },
-        ])
-        .select()
-        .single();
-
-      if (staffError) throw staffError;
-
+      const staff = await apiRequest('/api/admin/staff', {
+        method: 'POST',
+        body: JSON.stringify({ fullName, email, phone, password }),
+      });
       return { success: true, staff };
     } catch (error) {
-      console.error('createStaff Error:', error);
       return { success: false, error: error.message };
     }
   },
 
-  /**
-   * Add a new Parking Slot
-   */
-  async addParkingSlot({ locationId, slotNumber, floorLevel, slotType }) {
+  async createVenue({ name, address, city, latitude, longitude, baseHourlyRate }) {
     try {
-      const { data, error } = await supabase
-        .from('parking_slots')
-        .insert([
-          {
-            location_id: locationId,
-            slot_number: slotNumber,
-            floor_level: floorLevel,
-            slot_type: slotType,
-            status: 'AVAILABLE',
-          },
-        ])
-        .select()
-        .single();
-
-      if (error) throw error;
-      return { success: true, data };
+      const venue = await apiRequest('/api/admin/venues', {
+        method: 'POST',
+        body: JSON.stringify({ name, address, city, latitude, longitude, baseHourlyRate }),
+      });
+      return { success: true, data: venue };
     } catch (error) {
-      console.error('addParkingSlot Error:', error);
+      return { success: false, error: error.message };
+    }
+  },
+
+  async createResource({ venueId, code, resourceType, metadata = {} }) {
+    try {
+      const resource = await apiRequest('/api/admin/resources', {
+        method: 'POST',
+        body: JSON.stringify({ venueId, code, resourceType, metadata }),
+      });
+      return { success: true, data: resource };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+
+  async updateResourceStatus(resourceId, status) {
+    try {
+      const resource = await apiRequest(`/api/admin/resources/${resourceId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      return { success: true, data: resource };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  },
+
+  async deleteResource(resourceId) {
+    try {
+      await apiRequest(`/api/admin/resources/${resourceId}`, { method: 'DELETE' });
+      return { success: true };
+    } catch (error) {
       return { success: false, error: error.message };
     }
   },

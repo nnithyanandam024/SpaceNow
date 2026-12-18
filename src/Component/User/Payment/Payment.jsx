@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Text,
   View,
@@ -11,10 +11,9 @@ import {
 import Icon from 'react-native-vector-icons/Feather';
 import { styles } from './PaymentStyles';
 import { bookingService } from '../../../services/bookingService';
-import { supabase } from '../../../config/supabase';
 
 const Payment = ({ parking, slotId, selectedSlot, bookingDetails, onBack, onPaySuccess }) => {
-  const destinationName = parking?.name || 'BIT College Campus Parking';
+  const destinationName = parking?.name || 'BIT College Campus Hub';
   const rate = parking?.rate || 20;
 
   const durationHours = bookingDetails?.durationHours || 2;
@@ -24,11 +23,13 @@ const Payment = ({ parking, slotId, selectedSlot, bookingDetails, onBack, onPayS
   const totalPrice = bookingDetails?.totalPrice || Math.max(0, baseRateTotal - promoDiscount + serviceFee);
 
   const slotDisplayId = selectedSlot?.id || bookingDetails?.slotNumber || slotId || 'A-101';
-  const slotRawId = selectedSlot?.rawId || bookingDetails?.slotId || 1;
+  const resourceId = selectedSlot?.rawId || bookingDetails?.slotId;
+  const holdToken = selectedSlot?.holdToken || null;
   const vehiclePlate = bookingDetails?.vehicleNumber || 'TN-38-AB-1234';
 
   const [selectedMethod, setSelectedMethod] = useState('upi');
   const [isProcessing, setIsProcessing] = useState(false);
+  const idempotencyKeyRef = useRef(`idem-${Date.now()}-${Math.floor(Math.random() * 100000)}`);
 
   const paymentMethods = [
     {
@@ -57,84 +58,49 @@ const Payment = ({ parking, slotId, selectedSlot, bookingDetails, onBack, onPayS
     },
   ];
 
-  // ── Handle "Pay Now" Click: Verify Slot, Create Booking, Insert Payment Row ──────
+  // ── Handle "Pay Now" Click: Confirm Booking via Spring Boot (Redis hold + @Version + Idempotency) ──
   const handlePayNow = async () => {
     if (isProcessing) return;
+    if (!resourceId) {
+      Alert.alert('Missing Resource', 'Please go back and select a space first.');
+      return;
+    }
     setIsProcessing(true);
 
     try {
-      // 1. Confirm the slot is still AVAILABLE in database
-      const { data: slotData, error: slotErr } = await supabase
-        .from('parking_slots')
-        .select('status, slot_number')
-        .eq('slot_id', slotRawId)
-        .single();
-
-      if (slotErr) {
-        console.warn('Slot availability check warning:', slotErr.message);
-      }
-
-      if (slotData && slotData.status && slotData.status.toUpperCase() !== 'AVAILABLE') {
-        Alert.alert(
-          'Slot Unavailable',
-          `Slot ${slotData.slot_number || slotDisplayId} was just reserved by another driver. Please choose another slot.`,
-          [{ text: 'Choose Another Slot', onPress: onBack }]
-        );
-        setIsProcessing(false);
-        return;
-      }
-
-      // 2. Slot is AVAILABLE — Insert row in public.bookings
       const startTime = bookingDetails?.startTime || new Date().toISOString();
       const endTime = bookingDetails?.endTime || new Date(Date.now() + durationHours * 3600000).toISOString();
-      const locationId = bookingDetails?.locationId || Number(String(parking?.id || '1').replace(/\D/g, '')) || 1;
+      const paymentMethodEnum = selectedMethod.toUpperCase() === 'CARD' ? 'CARD' : 'UPI';
 
-      const bookingRes = await bookingService.createBooking({
-        userId: 4, // Default session user
-        locationId,
-        slotId: slotRawId,
-        vehicleId: 1,
+      const bookingRes = await bookingService.confirmBooking({
+        resourceId,
         startTime,
         endTime,
-        totalAmount: totalPrice,
-        bookingType: 'ONLINE',
-      });
-
-      const createdBooking = bookingRes?.booking;
-      const createdBookingId = createdBooking?.booking_id || Date.now();
-
-      // 3. Insert transaction row into public.payments
-      const paymentMethodEnum = selectedMethod.toUpperCase() === 'CARD' ? 'CARD' : 'UPI';
-      await bookingService.recordPayment({
-        bookingId: createdBookingId,
-        amount: totalPrice,
+        holdToken,
+        vehicleNumber: vehiclePlate,
         paymentMethod: paymentMethodEnum,
-        paymentStatus: 'SUCCESS',
-        transactionId: `TXN-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`,
+        idempotencyKey: idempotencyKeyRef.current,
       });
 
-      // 4. Update slot status to RESERVED
-      await supabase
-        .from('parking_slots')
-        .update({ status: 'RESERVED' })
-        .eq('slot_id', slotRawId);
+      if (!bookingRes?.success || !bookingRes?.booking) {
+        if (bookingRes?.status === 409) {
+          Alert.alert(
+            'Slot Unavailable',
+            bookingRes?.error || 'This space was just reserved by another driver. Please choose another space.',
+            [{ text: 'Choose Another', onPress: onBack }]
+          );
+          return;
+        }
+        throw new Error(bookingRes?.error || 'Could not confirm booking.');
+      }
 
-      onPaySuccess?.(createdBooking || {
-        booking_id: createdBookingId,
-        booking_code: `PN-BK-${Math.floor(10000 + Math.random() * 90000)}`,
-        vehicle_number: vehiclePlate,
-        duration_hours: durationHours,
-        total_amount: totalPrice,
-      });
+      onPaySuccess?.(bookingRes.booking);
     } catch (error) {
       console.error('PayNow Execution Error:', error);
-      Alert.alert('Payment Confirmation', 'Booking completed successfully!');
-      onPaySuccess?.({
-        booking_code: `PN-BK-${Math.floor(10000 + Math.random() * 90000)}`,
-        vehicle_number: vehiclePlate,
-        duration_hours: durationHours,
-        total_amount: totalPrice,
-      });
+      Alert.alert(
+        'Booking Failed',
+        error?.message || 'Unable to process payment and reserve space. Please try again.'
+      );
     } finally {
       setIsProcessing(false);
     }

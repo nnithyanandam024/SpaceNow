@@ -1,155 +1,60 @@
-import { supabase } from '../config/supabase';
-
 /**
- * ParkNow Realtime Service
- * Manages all Supabase Realtime channel subscriptions safely
+ * SpaceNow Live Refresh Service
+ * Replaces Supabase Realtime channels with lightweight polling / event triggers
+ * backed by Spring Boot REST endpoints.
  */
+const listeners = new Set();
+
 export const realtimeService = {
-  /**
-   * Subscribe to live parking slot status changes for a location
-   * Callback receives: { slot_id, slot_number, status, slot_type }
-   */
-  subscribeToSlots(locationId, callback) {
-    try {
-      // Use unique channel name instance to avoid "cannot add postgres_changes callbacks after subscribe()" error
-      const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const channelName = `slots_${locationId}_${uniqueId}`;
-
-      const channel = supabase
-        .channel(channelName)
-        .on(
-          'postgres_changes',
-          {
-            event: '*', // INSERT, UPDATE, DELETE
-            schema: 'public',
-            table: 'parking_slots',
-            filter: `location_id=eq.${locationId}`,
-          },
-          (payload) => {
-            console.log('[Realtime] Slot changed:', payload);
-            if (callback) callback(payload);
-          }
-        )
-        .subscribe((status) => {
-          console.log(`[Realtime] Slots channel (${channelName}):`, status);
-        });
-
-      return channel;
-    } catch (err) {
-      console.warn('[Realtime] subscribeToSlots error:', err);
-      return null;
-    }
-  },
-
-  /**
-   * Subscribe to live booking changes (new bookings, status updates)
-   */
-  subscribeToBookings(callback) {
-    try {
-      const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const channelName = `bookings_${uniqueId}`;
-
-      const channel = supabase
-        .channel(channelName)
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
-            table: 'bookings',
-          },
-          (payload) => {
-            console.log('[Realtime] Booking changed:', payload);
-            if (callback) callback(payload);
-          }
-        )
-        .subscribe((status) => {
-          console.log(`[Realtime] Bookings channel (${channelName}):`, status);
-        });
-
-      return channel;
-    } catch (err) {
-      console.warn('[Realtime] subscribeToBookings error:', err);
-      return null;
-    }
-  },
-
-  /**
-   * Subscribe to verification log events (gate scan entries)
-   */
-  subscribeToVerificationLogs(callback) {
-    try {
-      const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const channelName = `verif_logs_${uniqueId}`;
-
-      const channel = supabase
-        .channel(channelName)
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'verification_logs',
-          },
-          (payload) => {
-            console.log('[Realtime] Verification log:', payload);
-            if (callback) callback(payload);
-          }
-        )
-        .subscribe((status) => {
-          console.log(`[Realtime] Verification logs channel (${channelName}):`, status);
-        });
-
-      return channel;
-    } catch (err) {
-      console.warn('[Realtime] subscribeToVerificationLogs error:', err);
-      return null;
-    }
-  },
-
-  /**
-   * Subscribe to live payment transactions (new payments, status updates)
-   */
-  subscribeToPayments(callback) {
-    try {
-      const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const channelName = `payments_${uniqueId}`;
-
-      const channel = supabase
-        .channel(channelName)
-        .on(
-          'postgres_changes',
-          {
-            event: '*',
-            schema: 'public',
-            table: 'payments',
-          },
-          (payload) => {
-            console.log('[Realtime] Payment changed:', payload);
-            if (callback) callback(payload);
-          }
-        )
-        .subscribe((status) => {
-          console.log(`[Realtime] Payments channel (${channelName}):`, status);
-        });
-
-      return channel;
-    } catch (err) {
-      console.warn('[Realtime] subscribeToPayments error:', err);
-      return null;
-    }
-  },
-
-  /**
-   * Unsubscribe and clean up a channel safely
-   */
-  unsubscribe(channel) {
-    try {
-      if (channel && typeof channel === 'object') {
-        supabase.removeChannel(channel);
+  notifyChange(topic = 'all') {
+    listeners.forEach((cb) => {
+      try {
+        cb({ topic });
+      } catch (err) {
+        console.warn('[Realtime] listener error:', err);
       }
-    } catch (err) {
-      console.warn('[Realtime] unsubscribe error:', err);
+    });
+  },
+
+  subscribeToSlots(_locationId, callback) {
+    if (typeof callback === 'function') {
+      listeners.add(callback);
+    }
+    const timerId = setInterval(() => {
+      if (typeof callback === 'function') {
+        callback({ eventType: 'POLL' });
+      }
+    }, 15000);
+    return { timerId, callback };
+  },
+
+  subscribeToBookings(callback) {
+    if (typeof callback === 'function') {
+      listeners.add(callback);
+    }
+    const timerId = setInterval(() => {
+      if (typeof callback === 'function') {
+        callback({ eventType: 'POLL' });
+      }
+    }, 15000);
+    return { timerId, callback };
+  },
+
+  subscribeToVerificationLogs(callback) {
+    return this.subscribeToBookings(callback);
+  },
+
+  subscribeToPayments(callback) {
+    return this.subscribeToBookings(callback);
+  },
+
+  unsubscribe(handle) {
+    if (!handle) return;
+    if (handle.timerId) {
+      clearInterval(handle.timerId);
+    }
+    if (handle.callback) {
+      listeners.delete(handle.callback);
     }
   },
 };

@@ -11,9 +11,9 @@ import FeatherIcon from 'react-native-vector-icons/Feather';
 import MaterialIcon from 'react-native-vector-icons/MaterialIcons';
 import { styles } from './BookingSuccessStyles';
 
-const BookingSuccess = ({ parking, slotId, onDone, onViewQR, onNavigateToSlot }) => {
+const BookingSuccess = ({ parking, slotId, bookingCode, onDone, onViewQR, onNavigateToSlot }) => {
   const destinationName = parking?.name || 'Grand Central Parking';
-  const bookingId = '#PN-' + Math.floor(10000 + Math.random() * 90000);
+  const bookingId = bookingCode || '#PN-PENDING';
 
   // Animation values
   const bounceAnim = useRef(new Animated.Value(0.3)).current;

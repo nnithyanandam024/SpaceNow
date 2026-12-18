@@ -10,6 +10,8 @@ import {
   StatusBar,
   ScrollView,
   Image,
+  Alert,
+  ActivityIndicator,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/Feather';
 import { styles } from './LoginStyles';
@@ -22,6 +24,7 @@ const Login = ({ onBack, onLoginSuccess }) => {
   const [focusedInput, setFocusedInput] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
 
   const handleRoleSelect = (role) => {
     setSelectedRole(role);
@@ -38,23 +41,27 @@ const Login = ({ onBack, onLoginSuccess }) => {
   };
 
   const handleLogin = async () => {
-    console.log('Login attempt with role:', selectedRole, 'email:', email);
+    if (!email.trim() || !password) {
+      Alert.alert('Validation Error', 'Please enter both email and password.');
+      return;
+    }
+    if (isLoading) return;
+
+    setIsLoading(true);
     try {
-      const res = await authService.signIn({ email, password });
+      const res = await authService.signIn({ email: email.trim(), password });
       if (res.success && res.user) {
         const userRole = res.user.role?.toLowerCase() || selectedRole;
         if (onLoginSuccess) {
-          onLoginSuccess(res.user.email, userRole);
+          onLoginSuccess(res.user.email, userRole, res.user);
         }
         return;
       }
+      Alert.alert('Login Failed', res?.error || 'Invalid email or password.');
     } catch (e) {
-      console.log('Supabase login fallback:', e.message);
-    }
-
-    // Default/Fallback behavior
-    if (onLoginSuccess) {
-      onLoginSuccess(email, selectedRole);
+      Alert.alert('Login Failed', e?.message || 'Unable to sign in. Please try again.');
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -273,10 +280,15 @@ const Login = ({ onBack, onLoginSuccess }) => {
                 style={styles.loginButton}
                 onPress={handleLogin}
                 activeOpacity={0.85}
+                disabled={isLoading}
               >
-                <Text style={styles.loginButtonText}>
-                  Login as {selectedRole.charAt(0).toUpperCase() + selectedRole.slice(1)}
-                </Text>
+                {isLoading ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <Text style={styles.loginButtonText}>
+                    Login as {selectedRole.charAt(0).toUpperCase() + selectedRole.slice(1)}
+                  </Text>
+                )}
               </TouchableOpacity>
 
               {/* Divider */}

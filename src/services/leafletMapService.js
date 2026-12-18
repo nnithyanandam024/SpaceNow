@@ -151,11 +151,16 @@ export function buildDashboardMapHTML(spots = [], userLat = 11.5034, userLng = 7
 </html>`;
 }
 
-export function buildNavigationMapHTML(lat, lng, userLat = null, userLng = null) {
+export function buildNavigationMapHTML(lat, lng, userLat = null, userLng = null, routeCoords = null) {
   const destLat = lat || 11.5034;
   const destLng = lng || 77.2444;
   const startLat = userLat || (destLat - 0.005);
   const startLng = userLng || (destLng - 0.005);
+  const initialPathJSON = JSON.stringify(
+    Array.isArray(routeCoords) && routeCoords.length >= 2
+      ? routeCoords
+      : [[startLat, startLng], [destLat, destLng]]
+  );
 
   return `<!DOCTYPE html>
 <html>
@@ -251,10 +256,7 @@ export function buildNavigationMapHTML(lat, lng, userLat = null, userLng = null)
       })
     }).addTo(map);
 
-    var routePolyline = L.polyline([
-      [START_LAT, START_LNG],
-      [DEST_LAT, DEST_LNG]
-    ], {
+    var routePolyline = L.polyline(${initialPathJSON}, {
       color: '#0052cc',
       weight: 6,
       opacity: 0.85
@@ -267,13 +269,20 @@ export function buildNavigationMapHTML(lat, lng, userLat = null, userLng = null)
       try {
         var data = JSON.parse(e.data);
         if (data.type === 'recenter') {
-          map.fitBounds(group.getBounds().pad(0.25));
+          map.fitBounds(routePolyline.getBounds().pad(0.2));
+        } else if (data.type === 'setRoute' && Array.isArray(data.coordinates) && data.coordinates.length >= 2) {
+          routePolyline.setLatLngs(data.coordinates);
+          if (data.fitBounds) {
+            map.fitBounds(routePolyline.getBounds().pad(0.2));
+          }
         } else if (data.type === 'updateUserPosition') {
           userMarker.setLatLng([data.lat, data.lng]);
-          routePolyline.setLatLngs([
-            [data.lat, data.lng],
-            [DEST_LAT, DEST_LNG]
-          ]);
+          if (routePolyline.getLatLngs().length <= 2) {
+            routePolyline.setLatLngs([
+              [data.lat, data.lng],
+              [DEST_LAT, DEST_LNG]
+            ]);
+          }
         }
       } catch(err) {}
     }

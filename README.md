@@ -1,97 +1,207 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# ParkNow - Smart Parking Management System
 
-# Getting Started
+**ParkNow** is a modern, full-stack cross-platform mobile solution for real-time smart parking spot discovery, booking, slot allocation, ticket verification, and administrative management. Powered by **React Native**, **Supabase PostgreSQL**, **Supabase Realtime**, **OpenStreetMap (Leaflet)**, and **QR Code** integration.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+---
 
-## Step 1: Start Metro
+## 📋 Table of Contents
 
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
+- [Key Features](#-key-features)
+- [Architecture & Tech Stack](#-architecture--tech-stack)
+- [System Roles & Workflows](#-system-roles--workflows)
+- [Database Schema](#-database-schema)
+- [Project Directory Structure](#-project-directory-structure)
+- [Real-Time Synchronisation](#-real-time-synchronisation)
+- [Installation & Setup](#-installation--setup)
+- [Environment Configuration](#-environment-configuration)
+- [License](#-license)
 
-To start the Metro dev server, run the following command from the root of your React Native project:
+---
 
-```sh
-# Using npm
-npm start
+## 🌟 Key Features
 
-# OR using Yarn
-yarn start
+### 👤 1. Client / User Module
+* **Map & GPS Discovery:** Interactive OpenStreetMap (OSM/Leaflet) interface displaying nearby parking hubs with real-time distance calculation (Haversine algorithm).
+* **Live Slot Selection:** Dynamic slot grid matrix supporting floor selection, slot filtering (Standard, EV Charging, Handicapped), and real-time status indicators (Available, Occupied, Reserved).
+* **Seamless Booking & Payments:** Multi-tier reservation flow with start/end time selection, dynamic pricing calculation, and multi-option payment gateway (UPI, Credit/Debit Cards, Cash).
+* **Digital Pass & QR Code Generation:** Instant generation of vector QR code passes (`PN-BK-XXXXX`) containing booking metadata, start/end timestamps, and vehicle details.
+* **Turn-by-Turn GPS Navigation:** Embedded map navigation routing users from their current location directly to the selected parking spot.
+* **Booking History & Profile Management:** Complete user history tracking active, completed, and cancelled bookings.
+
+### 👮 2. Staff / Gate Attendant Module
+* **Live Operations Dashboard:** Real-time metrics showing total capacity, available vs occupied spots, today's revenue, and live activity stream.
+* **Camera QR Scanner:** Built-in camera scanner powered by `react-native-camera-kit` to scan user digital passes at entry/exit gates.
+* **Smart Ticket Verification Logic:** Automated time window verification (+/- 30 min buffer), status enforcement (`CONFIRMED` ➔ `CHECKED_IN` ➔ `COMPLETED`), and automated logging into `verification_logs`.
+* **Walk-in / Manual Spot Booking:** Create on-the-spot cash bookings for walk-in customers without prior online reservations.
+* **License Plate Lookup:** Fallback search by vehicle registration number or ticket code.
+
+### 🛡️ 3. Admin / Management Module
+* **High-Level Analytics Dashboard:** Comprehensive view of system-wide slot occupancy ratios, daily revenue, and active staff counts.
+* **Parking Slot Management:** Add, update, configure, or set maintenance status for individual parking slots across multiple floor levels and locations.
+* **Staff Workforce Management:** Register new staff accounts, assign shifts (Morning, Evening, Night), and track employment status.
+* **Live Role/Workspace Switcher:** Instant workspace toggle between Client, Staff, and Admin views for demonstration and testing.
+
+---
+
+## 🏗️ Architecture & Tech Stack
+
+| Domain | Technology / Library | Purpose |
+| :--- | :--- | :--- |
+| **Frontend Framework** | React Native (v0.86.2) / React (v19.2.3) | Cross-platform mobile development |
+| **State & Navigation** | React Hooks & State Management | Lightweight, high-performance UI flow |
+| **Backend & Database** | Supabase PostgreSQL (`@supabase/supabase-js` v2.111) | Database persistence & auth management |
+| **Realtime Sync** | Supabase Realtime Channels (`postgres_changes`) | Instant multi-device state synchronization |
+| **Location & Maps** | `react-native-webview`, OpenStreetMap (Leaflet JS), `react-native-maps` | Interactive maps, route plotting, GPS tracking |
+| **QR Code & Camera** | `react-native-camera-kit`, `react-native-qrcode-svg` | Camera QR scanning and QR code pass generation |
+| **Local Storage** | `@react-native-async-storage/async-storage` | Session persistence and offline state caching |
+| **Icons & Design** | `react-native-vector-icons` (Feather), Custom Theme System | Consistent UI components & styling |
+
+---
+
+## 👥 System Roles & Workflows
+
+```
+                           +------------------------+
+                           |     ParkNow System     |
+                           +-----------+------------+
+                                       |
+        +------------------------------+------------------------------+
+        |                              |                              |
+  [User Role]                    [Staff Role]                   [Admin Role]
+  - Discover Parking             - Live Occupancy Feed          - Global System Analytics
+  - Reserve Slots                - Scan QR Code at Gate         - Slot Matrix Configuration
+  - Digital Pass & Payments      - Manual Walk-in Booking       - Staff Registration & Shift
+  - Route Navigation             - Cash Payment Collection      - Live Workspace Switcher
 ```
 
-## Step 2: Build and run your app
+---
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+## 💾 Database Schema
 
-### Android
+### Table Entities & Relationships
 
-```sh
-# Using npm
-npm run android
+1. **`roles`**: Stores defined user privileges (`ADMIN`, `STAFF`, `USER`).
+2. **`users`**: User profiles containing credentials, phone numbers, and foreign key to `roles`.
+3. **`staff_profiles`**: Work assignment, job title, shift schedule, and employment status linked to `users`.
+4. **`parking_locations`**: Geo-located parking facilities (Latitude, Longitude, Address, Capacity, Rate).
+5. **`parking_slots`**: Individual parking bays (Slot number, Floor level, Type, Status: `AVAILABLE`, `RESERVED`, `OCCUPIED`, `MAINTENANCE`).
+6. **`vehicles`**: Customer vehicle records linked to `users` (License plate number, vehicle type).
+7. **`bookings`**: Booking master records storing `booking_code`, `user_id`, `slot_id`, `start_time`, `end_time`, `status`, `total_amount`.
+8. **`payments`**: Financial transaction log storing payment method (`UPI`, `CARD`, `CASH`), status, amount, and staff collector ID.
+9. **`verification_logs`**: Gate scan event history detailing action (`ENTRY_SCAN`, `EXIT_SCAN`), staff ID, timestamps, and validation status.
 
-# OR using Yarn
-yarn android
+---
+
+## 📂 Project Directory Structure
+
+```
+ParkNow/
+├── App.tsx                        # Master Application Entry & Workspace Switcher
+├── index.js                       # React Native Entry Point
+├── package.json                   # Project Dependencies & Build Scripts
+├── src/
+│   ├── Component/
+│   │   ├── Admin/                 # Admin Dashboard, Slot Management, Staff Management
+│   │   │   ├── DashBoard/
+│   │   │   ├── Profile/
+│   │   │   ├── SlotManagement/
+│   │   │   └── StaffManagement/
+│   │   ├── Staff/                 # Staff Dashboard, QR Scanner, Manual Booking, Verification
+│   │   │   ├── bookingSuccess/
+│   │   │   ├── bookingsList/
+│   │   │   ├── collectPayment/
+│   │   │   ├── dashboard/
+│   │   │   ├── manualBooking/
+│   │   │   ├── qr sacnner/
+│   │   │   └── slotAssignment/
+│   │   ├── User/                  # Client Discovery, Booking Flow, Pass, Navigation
+│   │   │   ├── BookingPass/
+│   │   │   ├── BookingSuccess/
+│   │   │   ├── Bookings/
+│   │   │   ├── ConfirmBooking/
+│   │   │   ├── Home/
+│   │   │   ├── Navigation/
+│   │   │   ├── ParkingDetail/
+│   │   │   ├── Payment/
+│   │   │   ├── Profile/
+│   │   │   ├── Search/
+│   │   │   └── SlotSelection/
+│   │   ├── Common/                # Role Workspace Switcher & Shared Elements
+│   │   ├── Login/                 # Authentication & Registration UI
+│   │   └── Opening_page/          # Splash & Welcome Screen
+│   ├── config/
+│   │   └── supabase.js            # Supabase Client Initialization & Persistence Setup
+│   ├── services/
+│   │   ├── adminService.js        # Admin Data Handlers
+│   │   ├── authService.js         # Authentication Service
+│   │   ├── bookingService.js      # Booking & Reservation Logic
+│   │   ├── leafletMapService.js   # Leaflet Map Engine
+│   │   ├── locationService.js     # Native GPS & Distance Utilities
+│   │   ├── osmMapService.js       # OpenStreetMap Integration
+│   │   ├── parkingService.js      # Slot & Location Operations
+│   │   ├── realtimeService.js     # Supabase Realtime Channels
+│   │   └── staffService.js        # Gate Staff & Verification Engine
+│   └── theme.js                   # Color Palette & Typography Tokens
+└── Documentation & Screenshots/   # Formal Documentation & Diagrams
 ```
 
-### iOS
+---
 
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
+## ⚡ Real-Time Synchronisation
 
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
+ParkNow implements low-latency WebSocket channel listeners via `realtimeService.js`:
 
-```sh
-bundle install
+```javascript
+// Example: Live Slot Status Listener
+const slotsChannel = realtimeService.subscribeToSlots(locationId, (payload) => {
+  if (payload.new.status === 'OCCUPIED') {
+    // Automatically update available count & UI slot grid
+  }
+});
 ```
 
-Then, and every time you update your native dependencies, run:
+* **Instant Updates:** Slot status changes triggered by customer reservations or gate attendant check-ins reflect immediately across all connected client and staff applications.
+* **Verification Activity Feed:** Gate scan events broadcast live log entries directly into the Staff and Admin dashboards.
 
-```sh
-bundle exec pod install
-```
+---
 
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
+## 🚀 Installation & Setup
 
-```sh
-# Using npm
-npm run ios
+### Prerequisites
 
-# OR using Yarn
-yarn ios
-```
+* Node.js >= 22.11.0
+* JDK 17+ & Android Studio (for Android build)
+* Xcode & CocoaPods (for iOS build - macOS only)
 
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
+### Step-by-Step Installation
 
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
+1. **Clone the Repository:**
+   ```bash
+   git clone https://github.com/your-username/ParkNow.git
+   cd ParkNow
+   ```
 
-## Step 3: Modify your app
+2. **Install Dependencies:**
+   ```bash
+   npm install
+   ```
 
-Now that you have successfully run the app, let's make changes!
+3. **iOS Pod Setup (macOS only):**
+   ```bash
+   cd ios && pod install && cd ..
+   ```
 
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
+4. **Start Metro Bundler:**
+   ```bash
+   npm start
+   ```
 
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
+5. **Run Application:**
+   * **Android:** `npm run android`
+   * **iOS:** `npm run ios`
 
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
+---
 
-## Congratulations! :tada:
+## 📄 License
 
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+This project is developed by **Team DEVNEST**. All rights reserved.

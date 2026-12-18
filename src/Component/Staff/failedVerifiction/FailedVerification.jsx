@@ -17,6 +17,7 @@ import { styles } from './FailedVerificationStyles';
 
 const FailedVerification = ({
   visible,
+  errorReason,
   onClose,
   onScanAgain,
   onManualBooking,
@@ -56,7 +57,7 @@ const FailedVerification = ({
 
           <Text style={styles.title}>QR Code Invalid</Text>
           <Text style={styles.subtitle}>
-            Booking Not Found. Please verify with the customer or try scanning again.
+            {errorReason || 'Booking Not Found. Please verify with the customer or try scanning again.'}
           </Text>
 
           {/* Action Buttons */}

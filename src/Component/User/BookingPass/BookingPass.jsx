@@ -8,89 +8,83 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
+  Share,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/Feather';
 import QRCode from 'react-native-qrcode-svg';
 import { styles } from './BookingPassStyles';
 import { realtimeService } from '../../../services/realtimeService';
-import { supabase } from '../../../config/supabase';
+import { bookingService } from '../../../services/bookingService';
 
 const BookingPass = ({ parking, slotId, bookingData = null, onBack, onNavigateToSlot }) => {
   const [dbBooking, setDbBooking] = useState(bookingData);
 
   const uniquePassIdRef = useRef(
-    bookingData?.booking_code ||
-      `PKN-${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 9000)}`
+    bookingData?.bookingCode ||
+      bookingData?.booking_code ||
+      `SN-PENDING`
   );
-  const uniquePassId = uniquePassIdRef.current;
+  const uniquePassId = dbBooking?.bookingCode || dbBooking?.booking_code || uniquePassIdRef.current;
 
-  // 1. Fetch exact booking row from Supabase DB table `public.bookings`
+  // 1. Refresh exact booking from Spring Boot /api/bookings/me
   useEffect(() => {
     let isMounted = true;
-    async function fetchBookingFromDB() {
+    async function fetchBookingFromApi() {
       try {
-        const bId = bookingData?.booking_id;
-        const bCode = bookingData?.booking_code || uniquePassId;
-
-        let query = supabase.from('bookings').select(`
-          *,
-          parking_locations (name, address),
-          parking_slots (slot_number, floor_level),
-          vehicles (vehicle_number, vehicle_type)
-        `);
-
-        if (bId) {
-          query = query.eq('booking_id', bId);
-        } else if (bCode) {
-          query = query.eq('booking_code', bCode);
-        } else {
-          query = query.order('created_at', { ascending: false }).limit(1);
-        }
-
-        const { data, error } = await query.single();
-        if (data && !error && isMounted) {
-          setDbBooking(data);
+        const res = await bookingService.getMyBookings();
+        if (res.success && Array.isArray(res.data) && res.data.length > 0 && isMounted) {
+          const targetId = bookingData?.id || bookingData?.booking_id;
+          const targetCode = bookingData?.bookingCode || bookingData?.booking_code;
+          const matched =
+            res.data.find((b) => (targetId && b.id === targetId) || (targetCode && b.bookingCode === targetCode)) ||
+            res.data[0];
+          if (matched) {
+            setDbBooking(matched);
+          }
         }
       } catch (err) {
-        console.warn('BookingPass DB Fetch Note:', err);
+        console.warn('BookingPass API Fetch Note:', err);
       }
     }
 
-    fetchBookingFromDB();
+    fetchBookingFromApi();
     return () => {
       isMounted = false;
     };
-  }, [bookingData, uniquePassId]);
+  }, [bookingData]);
 
   const destinationName =
     parking?.name ||
-    dbBooking?.parking_locations?.name ||
-    bookingData?.parking_locations?.name ||
-    'BIT College Campus Parking';
+    dbBooking?.venueName ||
+    bookingData?.venueName ||
+    'BIT College Campus Hub';
 
   const slotDisplay =
-    dbBooking?.parking_slots?.slot_number ||
+    dbBooking?.resourceCode ||
     slotId ||
-    bookingData?.parking_slots?.slot_number ||
+    bookingData?.resourceCode ||
     bookingData?.slot_number ||
     'A-101';
 
   const vehiclePlate =
-    dbBooking?.vehicles?.vehicle_number ||
+    dbBooking?.vehicleNumber ||
+    bookingData?.vehicleNumber ||
     bookingData?.vehicle_number ||
     'TN-38-AB-1234';
 
   const floorLevel =
-    dbBooking?.parking_slots?.floor_level ||
-    'Floor 1';
+    dbBooking?.resourceType ||
+    bookingData?.resourceType ||
+    'PARKING';
 
-  // 2. Format Stored Database Booking Date & Time from public.bookings
+  // 2. Format Stored Database Booking Date & Time
   const storedBookingDateTime = useMemo(() => {
     const rawTime =
+      dbBooking?.startTime ||
       dbBooking?.start_time ||
-      dbBooking?.created_at ||
-      bookingData?.start_time ||
-      bookingData?.created_at;
+      dbBooking?.createdAt ||
+      bookingData?.startTime ||
+      bookingData?.start_time;
 
     if (rawTime) {
       const dt = new Date(rawTime);
@@ -101,118 +95,82 @@ const BookingPass = ({ parking, slotId, bookingData = null, onBack, onNavigateTo
       }
     }
 
-    // Default to current date and time
     const now = new Date();
     const dateStr = now.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
     const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
     return `${dateStr} • ${timeStr}`;
   }, [dbBooking, bookingData]);
 
-  // 3. Static Single Unique QR Payload
+  // 3. Cryptographically Signed QR Payload (verified by Staff via HMAC-SHA256)
   const staticQRValue = useMemo(() => {
     return JSON.stringify({
-      passId: dbBooking?.booking_code || uniquePassId,
+      passId: uniquePassId,
+      signature: dbBooking?.qrSignature || bookingData?.qrSignature || '',
       location: destinationName,
       slot: slotDisplay,
-      level: floorLevel,
+      type: floorLevel,
     });
-  }, [uniquePassId, dbBooking, destinationName, slotDisplay, floorLevel]);
+  }, [uniquePassId, dbBooking, bookingData, destinationName, slotDisplay, floorLevel]);
 
-  // 4. Live WebSockets Channel Status Listener
+  // 4. Live Refresh Listener
   const [passStatus, setPassStatus] = useState(dbBooking?.status || bookingData?.status || 'CONFIRMED');
   const [isCancelling, setIsCancelling] = useState(false);
 
   useEffect(() => {
-    const channel = realtimeService.subscribeToBookings((payload) => {
-      if (
-        payload.new &&
-        (payload.new.booking_code === uniquePassId ||
-          String(payload.new.booking_id) === String(dbBooking?.booking_id || bookingData?.booking_id))
-      ) {
-        console.log('[Realtime BookingPass] Status updated:', payload.new.status);
-        setPassStatus(payload.new.status || 'CONFIRMED');
+    if (dbBooking?.status) {
+      setPassStatus(dbBooking.status);
+    }
+  }, [dbBooking?.status]);
+
+  useEffect(() => {
+    const channel = realtimeService.subscribeToBookings(async () => {
+      const res = await bookingService.getMyBookings();
+      const targetId = dbBooking?.id || bookingData?.id;
+      if (res.success && targetId) {
+        const found = res.data.find((b) => b.id === targetId);
+        if (found?.status) setPassStatus(found.status);
       }
     });
 
     return () => {
       realtimeService.unsubscribe(channel);
     };
-  }, [uniquePassId, dbBooking, bookingData]);
+  }, [dbBooking?.id, bookingData?.id]);
 
-  // ── Handle Cancel Slot Reservation & Update DB Tables ─────────────────────
+  // ── Handle Cancel Slot Reservation via Spring Boot ───────────────────────────
   const handleCancelSlot = () => {
     if (passStatus === 'CANCELLED') {
-      Alert.alert('Already Cancelled', 'This slot reservation has already been cancelled.');
+      Alert.alert('Already Cancelled', 'This reservation has already been cancelled.');
+      return;
+    }
+
+    const bookingId = dbBooking?.id || bookingData?.id || bookingData?.booking_id;
+    if (!bookingId) {
+      Alert.alert('Error', 'Missing booking ID to cancel.');
       return;
     }
 
     Alert.alert(
-      'Cancel Slot Reservation',
-      `Are you sure you want to cancel your reservation for Slot ${slotDisplay}? The slot will be released in the database.`,
+      'Cancel Reservation',
+      `Are you sure you want to cancel your reservation for ${slotDisplay}?`,
       [
         { text: 'Keep Slot', style: 'cancel' },
         {
-          text: 'Cancel Slot',
+          text: 'Cancel Reservation',
           style: 'destructive',
           onPress: async () => {
             setIsCancelling(true);
             try {
-              let bId = dbBooking?.booking_id || bookingData?.booking_id || bookingData?.id;
-              let bCode = dbBooking?.booking_code || bookingData?.booking_code || bookingData?.code || uniquePassId;
-              let slotRawId = dbBooking?.slot_id || bookingData?.slot_id || bookingData?.rawSlotId;
-
-              // Fallback: If slotRawId is missing, query bookings table for slot_id
-              if (!slotRawId && (bId || bCode)) {
-                let lookupQuery = supabase.from('bookings').select('booking_id, slot_id');
-                if (bId) lookupQuery = lookupQuery.eq('booking_id', bId);
-                else if (bCode) lookupQuery = lookupQuery.eq('booking_code', bCode);
-                const { data: bLook } = await lookupQuery.maybeSingle();
-
-                if (bLook) {
-                  if (bLook.booking_id) bId = bLook.booking_id;
-                  if (bLook.slot_id) slotRawId = bLook.slot_id;
-                }
+              const res = await bookingService.cancelBooking(bookingId);
+              if (!res.success) {
+                throw new Error(res.error || 'Failed to cancel reservation.');
               }
-
-              // 1. Update public.bookings DB Table -> CANCELLED
-              let query = supabase.from('bookings').update({ status: 'CANCELLED' });
-              if (bId) query = query.eq('booking_id', bId);
-              else if (bCode) query = query.eq('booking_code', bCode);
-              const { error: errBooking } = await query;
-
-              if (errBooking) console.warn('Booking cancel warning:', errBooking.message);
-
-              // 2. Update public.parking_slots DB Table -> AVAILABLE
-              if (slotRawId) {
-                await supabase
-                  .from('parking_slots')
-                  .update({ status: 'AVAILABLE' })
-                  .eq('slot_id', slotRawId);
-              }
-
-              // 3. Update public.payments DB Table -> REFUNDED
-              if (bId) {
-                await supabase
-                  .from('payments')
-                  .update({ payment_status: 'REFUNDED' })
-                  .eq('booking_id', bId);
-              }
-
-              // 4. Log in public.verification_logs DB Table
-              await supabase.from('verification_logs').insert([
-                {
-                  booking_id: bId || null,
-                  action: 'SLOT_CANCELLED',
-                  status: 'SUCCESS',
-                  remarks: `Slot ${slotDisplay} reservation cancelled by user`,
-                },
-              ]);
-
               setPassStatus('CANCELLED');
-              Alert.alert('Slot Cancelled', `Slot ${slotDisplay} reservation cancelled successfully. The slot is now available.`);
+              setDbBooking(res.booking);
+              Alert.alert('Cancelled', `${slotDisplay} reservation cancelled and refunded.`);
             } catch (err) {
               console.error('Cancel Slot Error:', err);
-              Alert.alert('Error', 'Failed to cancel slot reservation.');
+              Alert.alert('Error', err?.message || 'Failed to cancel reservation.');
             } finally {
               setIsCancelling(false);
             }
@@ -220,6 +178,16 @@ const BookingPass = ({ parking, slotId, bookingData = null, onBack, onNavigateTo
         },
       ]
     );
+  };
+
+  const handleShareQR = async () => {
+    try {
+      await Share.share({
+        message: `SpaceNow Pass ${uniquePassId} — ${destinationName} (${slotDisplay}) • ${storedBookingDateTime}`,
+      });
+    } catch (e) {
+      console.warn('Share error:', e);
+    }
   };
 
   return (
@@ -255,7 +223,7 @@ const BookingPass = ({ parking, slotId, bookingData = null, onBack, onNavigateTo
             <View style={styles.metaRow}>
               <View>
                 <Text style={styles.metaLabel}>Booking ID</Text>
-                <Text style={styles.metaValue}>{dbBooking?.booking_code || uniquePassId}</Text>
+                <Text style={styles.metaValue}>{uniquePassId}</Text>
               </View>
               <View style={{ alignItems: 'flex-end' }}>
                 <Text style={styles.metaLabel}>Booking Date & Time</Text>
@@ -359,11 +327,11 @@ const BookingPass = ({ parking, slotId, bookingData = null, onBack, onNavigateTo
           )}
 
           <View style={styles.secondaryButtonRow}>
-            <TouchableOpacity style={styles.secondaryButton} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.secondaryButton} activeOpacity={0.8} onPress={handleShareQR}>
               <Icon name="download" size={16} color="#4B5563" style={{ marginRight: 6 }} />
               <Text style={styles.secondaryButtonText}>Download QR</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.secondaryButton} activeOpacity={0.8}>
+            <TouchableOpacity style={styles.secondaryButton} activeOpacity={0.8} onPress={handleShareQR}>
               <Icon name="share-2" size={16} color="#4B5563" style={{ marginRight: 6 }} />
               <Text style={styles.secondaryButtonText}>Share QR</Text>
             </TouchableOpacity>

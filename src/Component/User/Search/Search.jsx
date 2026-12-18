@@ -140,94 +140,83 @@ const ALL_PARKING_LOTS = [
 ];
 
 const FILTERS = [
-  { id: 'distance', label: 'Distance' },
-  { id: 'price', label: 'Price' },
-  { id: 'ev', label: 'EV Charging' },
-  { id: 'covered', label: 'Covered' },
+  { id: 'ALL', label: 'All Spaces' },
+  { id: 'PARKING', label: 'Parking' },
+  { id: 'EV_CHARGER', label: 'EV Charging' },
+  { id: 'DESK', label: 'Study Desks' },
+  { id: 'price', label: 'Lowest Price' },
 ];
 
 const Search = ({ onBack, onViewMap, onParkingSelect }) => {
   const [searchText, setSearchText] = useState('');
-  const [activeFilter, setActiveFilter] = useState('distance');
+  const [activeFilter, setActiveFilter] = useState('ALL');
   const [dbLocations, setDbLocations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [recentSearches, setRecentSearches] = useState([
     'BIT College Campus',
     'Sathyamangalam',
-    'Bus Stand Lot',
+    'Bus Stand Plaza',
   ]);
 
-  // ── Fetch assigned parking locations from public.parking_locations ──────────
+  // ── Fetch nearby venues from Spring Boot + PostGIS ──────────────────────────
   const fetchLiveLocations = useCallback(async () => {
     try {
-      // 1. Get physical GPS user location
       const userLoc = await locationService.getCurrentUserLocation();
       const uLat = userLoc?.latitude || 11.4967;
       const uLng = userLoc?.longitude || 77.2764;
+      const assetType = ['PARKING', 'EV_CHARGER', 'DESK'].includes(activeFilter) ? activeFilter : undefined;
 
-      // 2. Fetch assigned DB parking locations
-      const res = await parkingService.getParkingLocations();
+      const res = await parkingService.getParkingLocations({
+        lat: uLat,
+        lng: uLng,
+        radiusKm: 50,
+        type: assetType,
+      });
+
       if (res.success && res.data && res.data.length > 0) {
-        const mapped = res.data.map((loc, idx) => {
-          const spotLat = loc.latitude ? Number(loc.latitude) : uLat + (idx + 1) * 0.003;
-          const spotLng = loc.longitude ? Number(loc.longitude) : uLng + (idx + 1) * 0.003;
-          const distKm = locationService.calculateDistance(uLat, uLng, spotLat, spotLng);
-          const avail = loc.availableSlots ?? loc.total_capacity ?? 10;
-
+        const mapped = res.data.map((loc) => {
+          const avail = loc.availableSlots ?? 0;
           return {
-            id: String(loc.location_id),
-            rawId: loc.location_id,
-            name: loc.name,
-            street: loc.address || 'Sathyamangalam, TN',
-            distance: `${distKm} km away`,
-            distValue: distKm,
-            rating: 4.8,
-            rate: 30,
-            availability: avail === 0 ? 'Full' : avail <= 5 ? 'Almost Full' : 'Available',
-            availableSlots: avail,
-            city: loc.city || 'Sathyamangalam',
-            lat: spotLat,
-            lng: spotLng,
+            ...loc,
+            distValue: loc.distanceKm || 0,
+            availability: avail === 0 ? 'Full' : avail <= 3 ? 'Almost Full' : 'Available',
           };
         });
-
-        // Sort by nearby distance by default
-        mapped.sort((a, b) => a.distValue - b.distValue);
         setDbLocations(mapped);
-      } else {
+      } else if (!assetType) {
         setDbLocations(ALL_PARKING_LOTS);
+      } else {
+        setDbLocations([]);
       }
     } catch (err) {
-      console.warn('Search screen DB fetch error:', err);
+      console.warn('Search screen API fetch error:', err);
       setDbLocations(ALL_PARKING_LOTS);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeFilter]);
 
   React.useEffect(() => {
     fetchLiveLocations();
   }, [fetchLiveLocations]);
 
   const getFilteredResults = useCallback(() => {
-    const dataSource = dbLocations.length > 0 ? dbLocations : ALL_PARKING_LOTS;
-    if (!searchText.trim()) {
-      return dataSource;
-    }
+    const dataSource = dbLocations;
     const query = searchText.toLowerCase().trim();
-    const results = dataSource.filter(
-      (lot) =>
-        (lot.city && lot.city.toLowerCase().includes(query)) ||
-        (lot.name && lot.name.toLowerCase().includes(query)) ||
-        (lot.street && lot.street.toLowerCase().includes(query)),
-    );
+    const results = query
+      ? dataSource.filter(
+          (lot) =>
+            (lot.city && lot.city.toLowerCase().includes(query)) ||
+            (lot.name && lot.name.toLowerCase().includes(query)) ||
+            (lot.street && lot.street.toLowerCase().includes(query)),
+        )
+      : [...dataSource];
 
-    // Sort based on active filter
     if (activeFilter === 'price') {
       results.sort((a, b) => a.rate - b.rate);
-    } else if (activeFilter === 'distance') {
+    } else {
       results.sort(
-        (a, b) => (a.distValue || parseFloat(a.distance)) - (b.distValue || parseFloat(b.distance)),
+        (a, b) => (a.distValue || parseFloat(a.distance) || 0) - (b.distValue || parseFloat(b.distance) || 0),
       );
     }
 

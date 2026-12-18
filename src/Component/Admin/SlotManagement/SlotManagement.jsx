@@ -13,7 +13,8 @@ import {
 } from 'react-native';
 import FeatherIcon from 'react-native-vector-icons/Feather';
 import { styles } from './SlotManagementStyles';
-import { supabase } from '../../../config/supabase';
+import { parkingService } from '../../../services/parkingService';
+import { adminService } from '../../../services/adminService';
 import { realtimeService } from '../../../services/realtimeService';
 
 const SlotManagement = () => {
@@ -22,7 +23,7 @@ const SlotManagement = () => {
   const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('All'); // 'All', 'Available', 'Occupied', 'EV Charging', 'Maintenance'
+  const [filter, setFilter] = useState('All');
 
   // Modals and Form States
   const [modalVisible, setModalVisible]       = useState(false);
@@ -31,64 +32,60 @@ const SlotManagement = () => {
   
   const [formNumber, setFormNumber] = useState('');
   const [formFloor, setFormFloor]   = useState('Ground Floor');
-  const [formLotId, setFormLotId]   = useState(1);
-  const [formType, setFormType]     = useState('4-WHEELER'); // '4-WHEELER' | '2-WHEELER' | 'EV' | 'ACCESSIBLE'
-  const [formStatus, setFormStatus] = useState('AVAILABLE'); // 'AVAILABLE' | 'OCCUPIED' | 'RESERVED' | 'MAINTENANCE'
+  const [formLotId, setFormLotId]   = useState('11111111-1111-1111-1111-111111111101');
+  const [formType, setFormType]     = useState('PARKING'); // 'PARKING' | 'EV_CHARGER' | 'DESK'
+  const [formStatus, setFormStatus] = useState('AVAILABLE');
 
-  // New Location Form State (matching schema)
+  // New Location Form State
   const [newLotName, setNewLotName]       = useState('');
   const [newLotAddress, setNewLotAddress] = useState('');
   const [newLotCity, setNewLotCity]       = useState('Sathyamangalam');
 
-  // ── 1. Fetch live slots & locations from Supabase ────────────────────────
+  // ── 1. Fetch live venues & multi-asset resources from Spring Boot ─────────
   const loadSlotsFromDB = useCallback(async () => {
     try {
-      // Fetch locations (schema: location_id, name, address, city, total_capacity, latitude, longitude)
-      const { data: locs } = await supabase
-        .from('parking_locations')
-        .select('*')
-        .order('location_id', { ascending: true });
-      if (locs) setLocations(locs);
+      const locsRes = await parkingService.getParkingLocations();
+      const venues = locsRes.success && Array.isArray(locsRes.data) ? locsRes.data : [];
+      setLocations(venues.map((v) => ({ ...v, location_id: v.id })));
 
-      // Fetch slots joined with location (schema: slot_id, location_id, slot_number, floor_level, slot_type, status, is_active)
-      const { data: slotsData, error } = await supabase
-        .from('parking_slots')
-        .select('*, parking_locations(name, address, city)')
-        .eq('is_active', true)
-        .order('slot_id', { ascending: true });
+      const allMapped = [];
+      for (const venue of venues) {
+        const res = await parkingService.getResourcesForWindow(venue.id);
+        if (res.success && Array.isArray(res.data)) {
+          res.data.forEach((r) => {
+            const typeLabel =
+              r.resourceType === 'EV_CHARGER'
+                ? 'EV Charging'
+                : r.resourceType === 'DESK'
+                ? 'Study Desk'
+                : 'Parking';
 
-      if (!error && slotsData) {
-        const mapped = slotsData.map((s) => {
-          let typeLabel = s.slot_type || '4-WHEELER';
-          if (s.slot_type === 'EV') typeLabel = 'EV Charging';
-          else if (s.slot_type === 'ACCESSIBLE') typeLabel = 'Accessible';
-          else if (s.slot_type === '2-WHEELER') typeLabel = '2-Wheeler';
-          else if (s.slot_type === '4-WHEELER') typeLabel = '4-Wheeler';
+            const statusLabel =
+              r.status === 'AVAILABLE'
+                ? 'Available'
+                : r.status === 'MAINTENANCE'
+                ? 'Maintenance'
+                : 'Occupied';
 
-          let statusLabel = s.status || 'AVAILABLE';
-          if (s.status === 'AVAILABLE') statusLabel = 'Available';
-          else if (s.status === 'OCCUPIED') statusLabel = 'Occupied';
-          else if (s.status === 'RESERVED') statusLabel = 'Reserved';
-          else if (s.status === 'MAINTENANCE') statusLabel = 'Maintenance';
-
-          return {
-            id:         String(s.slot_id),
-            rawId:      s.slot_id,
-            number:     s.slot_number,
-            floor:      s.floor_level || 'Ground Floor',
-            lot:        s.parking_locations?.name || 'Main Parking Lot',
-            lotCity:    s.parking_locations?.city || 'Sathyamangalam',
-            type:       typeLabel,
-            rawType:    s.slot_type || '4-WHEELER',
-            status:     statusLabel,
-            rawStatus:  s.status || 'AVAILABLE',
-            raw:        s,
-          };
-        });
-        setSlots(mapped);
+            allMapped.push({
+              id:        String(r.id),
+              rawId:     r.id,
+              number:    r.code,
+              floor:     r.metadata?.floor || 'Ground Floor',
+              lot:       venue.name,
+              lotCity:   venue.city || 'Sathyamangalam',
+              type:      typeLabel,
+              rawType:   r.resourceType,
+              status:    statusLabel,
+              rawStatus: r.status,
+              raw:       { ...r, location_id: venue.id },
+            });
+          });
+        }
       }
+      setSlots(allMapped);
     } catch (e) {
-      console.log('SlotManagement DB fetch error:', e.message);
+      console.log('SlotManagement API fetch error:', e.message);
     } finally {
       setLoading(false);
     }
@@ -97,7 +94,6 @@ const SlotManagement = () => {
   useEffect(() => {
     loadSlotsFromDB();
 
-    // Subscribe to Realtime updates on parking_slots
     const channelSlots = realtimeService.subscribeToSlots(1, () => {
       loadSlotsFromDB();
     });
@@ -107,118 +103,96 @@ const SlotManagement = () => {
     };
   }, [loadSlotsFromDB]);
 
-  // Handle open modal for new slot
+  // Handle open modal for new resource
   const handleAddNewSlot = () => {
     setEditingSlot(null);
     setFormNumber('');
     setFormFloor('Ground Floor');
-    setFormLotId(locations.length > 0 ? locations[0].location_id : 1);
-    setFormType('4-WHEELER');
+    setFormLotId(locations.length > 0 ? locations[0].location_id : '11111111-1111-1111-1111-111111111101');
+    setFormType('PARKING');
     setFormStatus('AVAILABLE');
     setModalVisible(true);
   };
 
-  // Handle open modal for edit
+  // Handle open modal for edit (status update)
   const handleEditSlot = (slot) => {
     setEditingSlot(slot);
     setFormNumber(slot.number);
     setFormFloor(slot.floor || 'Ground Floor');
-    setFormLotId(slot.raw?.location_id || 1);
-    setFormType(slot.rawType || '4-WHEELER');
+    setFormLotId(slot.raw?.location_id || (locations[0]?.location_id ?? ''));
+    setFormType(slot.rawType || 'PARKING');
     setFormStatus(slot.rawStatus || 'AVAILABLE');
     setModalVisible(true);
   };
 
-  // Save Slot (Create or Update in Supabase Table DB matching schema)
+  // Save Resource (Create or update status via Spring Boot Admin API)
   const handleSaveSlot = async () => {
     if (!formNumber.trim()) {
-      Alert.alert('Validation Error', 'Please enter a slot number.');
+      Alert.alert('Validation Error', 'Please enter a resource code (e.g. A-105, EV-03, DESK-04).');
       return;
     }
 
     try {
       if (editingSlot) {
-        // Update DB row (schema: location_id, slot_number, floor_level, slot_type, status)
-        const { error } = await supabase
-          .from('parking_slots')
-          .update({
-            location_id: formLotId || 1,
-            slot_number: formNumber.trim().toUpperCase(),
-            floor_level: formFloor || 'Ground Floor',
-            slot_type:   formType,
-            status:      formStatus,
-          })
-          .eq('slot_id', editingSlot.rawId);
-
-        if (error) throw error;
-        Alert.alert('Success', `Slot ${formNumber.trim().toUpperCase()} updated successfully.`);
+        const res = await adminService.updateResourceStatus(editingSlot.rawId, formStatus);
+        if (!res.success) throw new Error(res.error);
+        Alert.alert('Success', `Resource ${editingSlot.number} status updated.`);
       } else {
-        // Insert new DB row (schema: location_id, slot_number, floor_level, slot_type, status, is_active)
-        const { error } = await supabase
-          .from('parking_slots')
-          .insert([
-            {
-              location_id: formLotId || 1,
-              slot_number: formNumber.trim().toUpperCase(),
-              floor_level: formFloor || 'Ground Floor',
-              slot_type:   formType,
-              status:      formStatus,
-              is_active:   true,
-            },
-          ]);
-
-        if (error) throw error;
-        Alert.alert('Success', `Slot ${formNumber.trim().toUpperCase()} created and integrated in DB.`);
+        const res = await adminService.createResource({
+          venueId: formLotId,
+          code: formNumber.trim().toUpperCase(),
+          resourceType: formType,
+          metadata: { floor: formFloor || 'Ground Floor' },
+        });
+        if (!res.success) throw new Error(res.error);
+        Alert.alert('Success', `Resource ${formNumber.trim().toUpperCase()} created.`);
       }
 
       await loadSlotsFromDB();
       setModalVisible(false);
     } catch (e) {
-      console.error('Save slot error:', e);
-      Alert.alert('Error', e.message || 'Could not save slot configuration.');
+      console.error('Save resource error:', e);
+      Alert.alert('Error', e.message || 'Could not save resource configuration.');
     }
   };
 
-  // Create New Location (schema: name, address, city, total_capacity)
+  // Create New Venue via Spring Boot Admin API
   const handleSaveNewLot = async () => {
     if (!newLotName.trim()) {
-      Alert.alert('Validation Error', 'Please enter a location name.');
+      Alert.alert('Validation Error', 'Please enter a venue name.');
       return;
     }
     try {
-      const { data, error } = await supabase
-        .from('parking_locations')
-        .insert([
-          {
-            name: newLotName.trim(),
-            address: newLotAddress.trim() || 'BIT Campus Zone',
-            city: newLotCity.trim() || 'Sathyamangalam',
-            total_capacity: 0, // auto-updated by trg_sync_slot_count trigger on insertion of slots
-          },
-        ])
-        .select();
+      const res = await adminService.createVenue({
+        name: newLotName.trim(),
+        address: newLotAddress.trim() || 'BIT Campus Zone',
+        city: newLotCity.trim() || 'Sathyamangalam',
+        latitude: 11.4967,
+        longitude: 77.2764,
+        baseHourlyRate: 30,
+      });
 
-      if (error) throw error;
+      if (!res.success) throw new Error(res.error);
 
       await loadSlotsFromDB();
-      if (data && data.length > 0) {
-        setFormLotId(data[0].location_id);
+      if (res.data?.id) {
+        setFormLotId(res.data.id);
       }
       setNewLotName('');
       setNewLotAddress('');
       setLotModalVisible(false);
-      Alert.alert('Success', `New Parking Location "${newLotName.trim()}" created and integrated in DB.`);
+      Alert.alert('Success', `New Venue "${newLotName.trim()}" created.`);
     } catch (e) {
-      console.error('Save lot error:', e);
-      Alert.alert('Error', e.message || 'Could not create new location.');
+      console.error('Save venue error:', e);
+      Alert.alert('Error', e.message || 'Could not create new venue.');
     }
   };
 
-  // Delete Slot from Supabase Table DB
+  // Delete Resource
   const handleDeleteSlot = (id, rawId) => {
     Alert.alert(
-      'Delete Slot',
-      'Are you sure you want to delete this parking slot from the database?',
+      'Delete Resource',
+      'Are you sure you want to delete this resource?',
       [
         { text: 'Cancel', style: 'cancel' },
         { 
@@ -226,10 +200,10 @@ const SlotManagement = () => {
           style: 'destructive', 
           onPress: async () => {
             try {
-              await supabase.from('parking_slots').delete().eq('slot_id', rawId);
+              await adminService.deleteResource(rawId);
               await loadSlotsFromDB();
             } catch (e) {
-              console.error('Delete slot error:', e);
+              console.error('Delete resource error:', e);
             }
           } 
         }
@@ -237,7 +211,7 @@ const SlotManagement = () => {
     );
   };
 
-  // Quick toggle status in Supabase Table DB
+  // Quick toggle status via Spring Boot Admin API
   const handleToggleStatus = async (slot) => {
     const statusCycle = {
       'Available':   'OCCUPIED',
@@ -246,11 +220,7 @@ const SlotManagement = () => {
     };
     const nextDbStatus = statusCycle[slot.status] || 'AVAILABLE';
     try {
-      await supabase
-        .from('parking_slots')
-        .update({ status: nextDbStatus })
-        .eq('slot_id', slot.rawId);
-
+      await adminService.updateResourceStatus(slot.rawId, nextDbStatus);
       await loadSlotsFromDB();
     } catch (e) {
       console.log('Toggle status error:', e);
@@ -343,7 +313,7 @@ const SlotManagement = () => {
 
           {/* Filter Chips Scroll */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterChipsScroll}>
-            {['All', 'Available', 'Occupied', 'EV Charging', 'Accessible', 'Maintenance'].map(chip => (
+            {['All', 'Available', 'Occupied', 'Parking', 'EV Charging', 'Study Desk', 'Maintenance'].map(chip => (
               <TouchableOpacity
                 key={chip}
                 style={[styles.chip, filter === chip && styles.chipActive]}
@@ -477,13 +447,12 @@ const SlotManagement = () => {
             </View>
 
             <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Slot Type (Vehicle Type Enum)</Text>
+              <Text style={styles.inputLabel}>Resource Type</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexDirection: 'row', marginVertical: 4 }}>
                 {[
-                  { key: '4-WHEELER',  label: '4-Wheeler' },
-                  { key: '2-WHEELER',  label: '2-Wheeler' },
-                  { key: 'EV',         label: 'EV Charging' },
-                  { key: 'ACCESSIBLE', label: 'Accessible' },
+                  { key: 'PARKING',    label: 'Parking Bay' },
+                  { key: 'EV_CHARGER', label: 'EV Charger' },
+                  { key: 'DESK',       label: 'Study Desk' },
                 ].map((t) => (
                   <TouchableOpacity
                     key={t.key}

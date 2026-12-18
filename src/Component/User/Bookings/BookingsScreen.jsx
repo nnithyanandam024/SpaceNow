@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   SafeAreaView,
   Text,
@@ -11,28 +11,16 @@ import {
 } from 'react-native';
 import FeatherIcon from 'react-native-vector-icons/Feather';
 import { styles } from './BookingsScreenStyles';
-import { supabase } from '../../../config/supabase';
+import { bookingService } from '../../../services/bookingService';
 import { realtimeService } from '../../../services/realtimeService';
-
-// Map Supabase statuses to display tabs
-const STATUS_TO_TAB = {
-  CONFIRMED: 'Upcoming',
-  PENDING:   'Upcoming',
-  CHECKED_IN: 'Upcoming',
-  COMPLETED: 'Completed',
-  CANCELLED: 'Cancelled',
-};
 
 const STATUS_LABEL = {
   CONFIRMED:  'Confirmed',
-  PENDING:    'Pending',
+  HELD:       'Held',
   CHECKED_IN: 'Active',
   COMPLETED:  'Finished',
   CANCELLED:  'Cancelled',
 };
-
-// Hardcoded user_id for demo — replace with auth session user_id when auth is wired up
-const CURRENT_USER_ID = 4;
 
 const BookingsScreen = ({ onViewDetails }) => {
   const [activeTab, setActiveTab] = useState('Upcoming');
@@ -41,58 +29,56 @@ const BookingsScreen = ({ onViewDetails }) => {
 
   const tabs = ['Upcoming', 'Completed', 'Cancelled'];
 
-  // ─── Fetch bookings from Supabase ─────────────────────────────────────────
-  async function loadBookings() {
+  // ─── Fetch bookings from Spring Boot /api/bookings/me ─────────────────────
+  const loadBookings = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('bookings')
-        .select(`
-          booking_id,
-          booking_code,
-          status,
-          start_time,
-          end_time,
-          total_amount,
-          parking_locations (name, address),
-          parking_slots (slot_number, floor_level),
-          vehicles (vehicle_number, vehicle_type, model_name)
-        `)
-        .eq('user_id', CURRENT_USER_ID)
-        .order('created_at', { ascending: false });
-
-      if (error) throw error;
+      const res = await bookingService.getMyBookings();
+      if (!res.success) {
+        throw new Error(res.error || 'Could not load bookings.');
+      }
 
       const now = new Date();
-      const mapped = (data || []).map((b) => {
-        const startTime = b.start_time ? new Date(b.start_time) : now;
-        const endTime = b.end_time ? new Date(b.end_time) : new Date(startTime.getTime() + 2 * 3600000);
-        const isPast = endTime < now || startTime.getTime() + 3600000 < now.getTime();
+      const mapped = (res.data || []).map((b) => {
+        const startTime = b.startTime ? new Date(b.startTime) : now;
+        const endTime = b.endTime ? new Date(b.endTime) : new Date(startTime.getTime() + 2 * 3600000);
+        const isPast = endTime < now;
 
         let tabName = 'Upcoming';
         if (b.status === 'CANCELLED') {
           tabName = 'Cancelled';
-        } else if (b.status === 'COMPLETED' || isPast) {
+        } else if (b.status === 'COMPLETED' || (isPast && b.status !== 'CHECKED_IN')) {
           tabName = 'Completed';
         }
 
         let statusLabel = STATUS_LABEL[b.status] || b.status;
-        if (isPast && b.status !== 'CANCELLED') {
+        if (isPast && b.status !== 'CANCELLED' && b.status !== 'CHECKED_IN') {
           statusLabel = 'Finished';
         }
 
         return {
-          id:           String(b.booking_id),
-          code:         b.booking_code,
-          name:         b.parking_locations?.name || 'BIT College Campus Parking',
-          slotNum:      b.parking_slots?.slot_number || 'A-101',
+          id:           b.id,
+          code:         b.bookingCode,
+          bookingCode:  b.bookingCode,
+          qrSignature:  b.qrSignature,
+          resourceId:   b.resourceId,
+          resourceCode: b.resourceCode,
+          resourceType: b.resourceType,
+          venueId:      b.venueId,
+          venueName:    b.venueName || 'BIT College Campus Hub',
+          name:         b.venueName || 'BIT College Campus Hub',
+          slotNum:      b.resourceCode || 'A-101',
           status:       statusLabel,
+          rawStatus:    b.status,
           tab:          tabName,
-          rawStartTime: b.start_time,
+          startTime:    b.startTime,
+          endTime:      b.endTime,
+          rawStartTime: b.startTime,
           date:         startTime.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }),
           time:         startTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-          price:        `₹${Number(b.total_amount || 40).toFixed(2)}`,
-          vehicle:      b.vehicles?.vehicle_number || 'TN-38-AB-1234',
-          model:        b.vehicles?.model_name || '',
+          price:        `₹${Number(b.amount || 40).toFixed(2)}`,
+          vehicle:      b.vehicleNumber || 'TN-38-AB-1234',
+          vehicleNumber: b.vehicleNumber || 'TN-38-AB-1234',
+          model:        b.resourceType || '',
         };
       });
 
@@ -102,23 +88,17 @@ const BookingsScreen = ({ onViewDetails }) => {
     } finally {
       setLoading(false);
     }
-  }
+  }, []);
 
   useEffect(() => {
     loadBookings();
 
-    // Real-time: reload whenever any booking for this user is inserted/updated
-    const channel = realtimeService.subscribeToBookings((payload) => {
-      if (
-        payload.eventType === 'INSERT' ||
-        payload.eventType === 'UPDATE'
-      ) {
-        loadBookings();
-      }
+    const channel = realtimeService.subscribeToBookings(() => {
+      loadBookings();
     });
 
     return () => realtimeService.unsubscribe(channel);
-  }, []);
+  }, [loadBookings]);
 
   // ─── Render helpers ────────────────────────────────────────────────────────
   const getFilteredBookings = () => bookings.filter((b) => b.tab === activeTab);

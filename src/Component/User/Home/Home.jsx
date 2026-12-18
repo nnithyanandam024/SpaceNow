@@ -89,11 +89,10 @@ const PARKING_SPOTS = [
 ];
 
 const FILTERS = [
-  { id: 'nearby', label: 'Nearby', icon: 'navigation' },
-  { id: 'ev', label: 'EV Charging', icon: 'battery-charging' },
-  { id: 'underground', label: 'Underground', icon: 'arrow-down-circle' },
-  { id: 'covered', label: 'Covered', icon: 'umbrella' },
-  { id: 'accessible', label: 'Accessible', icon: 'user' },
+  { id: 'ALL', label: 'All Spaces', icon: 'grid' },
+  { id: 'PARKING', label: 'Parking', icon: 'navigation' },
+  { id: 'EV_CHARGER', label: 'EV Charging', icon: 'battery-charging' },
+  { id: 'DESK', label: 'Study Desks', icon: 'monitor' },
 ];
 
 // Delegate map building to the shared leafletMapService (multi-CDN fallback)
@@ -102,65 +101,55 @@ const buildMapHTML = (spots, userLat = SATHY_DEFAULT_LAT, userLng = SATHY_DEFAUL
 };
 
 const Home = ({ onBack, onSearch, onParkingSelect, onReserve }) => {
-  const [activeFilter, setActiveFilter] = useState('nearby');
+  const [activeFilter, setActiveFilter] = useState('ALL');
   const [parkingSpots, setParkingSpots] = useState(PARKING_SPOTS);
   const [userLocation, setUserLocation] = useState({ latitude: SATHY_DEFAULT_LAT, longitude: SATHY_DEFAULT_LNG });
   const webViewRef = useRef(null);
   const flatListRef = useRef(null);
 
   useEffect(() => {
+    let isCancelled = false;
+
     async function initGPSAndLocations() {
-      // 1. Fetch physical GPS location
       const loc = await locationService.getCurrentUserLocation();
-      if (loc && loc.latitude && loc.longitude) {
+      const uLat = loc?.latitude || SATHY_DEFAULT_LAT;
+      const uLng = loc?.longitude || SATHY_DEFAULT_LNG;
+      if (loc && loc.latitude && loc.longitude && !isCancelled) {
         setUserLocation(loc);
       }
 
-      // 2. Fetch Supabase Parking Locations
       try {
-        const res = await parkingService.getParkingLocations();
-        if (res.success && res.data && res.data.length > 0) {
-          const uLat = loc?.latitude || SATHY_DEFAULT_LAT;
-          const uLng = loc?.longitude || SATHY_DEFAULT_LNG;
-
-          const dbSpots = res.data.map((locationItem, i) => {
-            const spotLat = locationItem.latitude ? Number(locationItem.latitude) : uLat + (i + 1) * 0.003;
-            const spotLng = locationItem.longitude ? Number(locationItem.longitude) : uLng + (i + 1) * 0.003;
-            const dist = locationService.calculateDistance(uLat, uLng, spotLat, spotLng);
-
-            return {
-              id: String(locationItem.location_id),
-              name: locationItem.name,
-              rating: 4.8,
-              distance: `${dist} km away`,
-              time: `${Math.round(dist * 3 + 2)} mins`,
-              availableSlots: locationItem.availableSlots ?? locationItem.total_capacity ?? 10,
-              rate: 30,
-              lat: spotLat,
-              lng: spotLng,
-              price: '₹30/hr',
-            };
-          });
-
-          // Merge DB spots with default Sathyamangalam BIT spots
-          setParkingSpots([...PARKING_SPOTS, ...dbSpots]);
+        const res = await parkingService.getParkingLocations({
+          lat: uLat,
+          lng: uLng,
+          radiusKm: 50,
+          type: activeFilter,
+        });
+        if (!isCancelled && res.success && Array.isArray(res.data)) {
+          if (res.data.length > 0) {
+            setParkingSpots(res.data);
+          } else if (activeFilter === 'ALL') {
+            setParkingSpots(PARKING_SPOTS);
+          } else {
+            setParkingSpots([]);
+          }
         }
       } catch (err) {
-        console.warn('Error fetching Supabase parking locations:', err);
+        console.warn('Error fetching venues:', err);
       }
     }
 
     initGPSAndLocations();
 
-    // 3. Real-Time WebSockets Channel Listener for Parking Occupancy Updates
-    const channel = realtimeService.subscribeToSlots(1, (payload) => {
-      console.log('[Realtime Home] Slot status changed:', payload);
+    const channel = realtimeService.subscribeToSlots(1, () => {
+      initGPSAndLocations();
     });
 
     return () => {
+      isCancelled = true;
       realtimeService.unsubscribe(channel);
     };
-  }, []);
+  }, [activeFilter]);
 
   const handleCardScroll = (event) => {
     const slideSize = event.nativeEvent.layoutMeasurement.width;
